@@ -10,8 +10,10 @@ use rendir_core::{
     render_slideshow_vue, render_with_template,
     rss::{RssFeed, RssItem, parse_date_to_rfc2822, strip_html},
     search::{SearchDocument, SearchIndex},
+    site::SiteConfig,
     types::{
-        BlogIndexStore, BlogPostSummary, ChapterNav, ChapterStore, ContentItem, Language, TagCount,
+        ChapterNav, ChapterStore, ContentItem, ItemSummary, Language, PageData, SiteStore,
+        aggregate_tags,
     },
 };
 use std::collections::HashMap;
@@ -179,6 +181,10 @@ struct SiteItem {
     file_stem: String,
     rendered: String,
     metadata: HashMap<String, String>,
+    /// Typed frontmatter (JSON object).
+    meta: serde_json::Value,
+    /// Plain text of `rendered`.
+    text: String,
     is_fallback: bool,
     asset_references: Vec<PathBuf>,
     remote_references: Vec<String>,
@@ -257,25 +263,14 @@ fn scan_markdown_dir(
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "Chapter".to_string());
 
-        let plain_content = item
-            .rendered_content
-            .as_deref()
-            .unwrap_or("")
-            .replace("<", " <")
-            .split_whitespace()
-            .filter(|w| !w.starts_with('<') || w.ends_with('>'))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let plain_content = item.text.clone();
 
-        let (id, url) = match lang_code {
-            Some(code) => (
-                format!("{code}/{rel_path_str}"),
-                format!("{code}/{}.html", rel_path_str.replace("src/", "")),
-            ),
-            None => (
-                rel_path_str.clone(),
-                format!("{}.html", rel_path_str.replace("src/", "")),
-            ),
+        // Ids match `ItemSummary::id` so templates can join search hits to
+        // items; each language has its own index, so no language prefix.
+        let id = rel_path_str.clone();
+        let url = match lang_code {
+            Some(code) => format!("{code}/{}.html", rel_path_str.replace("src/", "")),
+            None => format!("{}.html", rel_path_str.replace("src/", "")),
         };
 
         search_docs.push(SearchDocument {
@@ -296,6 +291,8 @@ fn scan_markdown_dir(
             file_stem,
             rendered: item.rendered_content.unwrap_or_default(),
             metadata: item.metadata,
+            meta: item.meta,
+            text: item.text,
             is_fallback: false,
             asset_references: item.image_references,
             remote_references: item.remote_references,
@@ -472,62 +469,52 @@ fn render_prev_next(chapters: &[Chapter], current: &Path) -> (String, String) {
 }
 
 // ---------------------------------------------------------------------------
-// Blog store helpers (shared by the single-language and i18n builds)
+// Site store (shared by the single-language and i18n builds)
 // ---------------------------------------------------------------------------
 
-fn post_summary(item: &SiteItem, plain_text: &HashMap<String, String>) -> BlogPostSummary {
+/// The page rendered with the whole site store (the blog landing page).
+const LANDING_ID: &str = "landing";
+
+fn item_summary(item: &SiteItem) -> ItemSummary {
     let id = item.rel_path_str();
-    let url = format!("{id}.html");
-    let content = plain_text.get(&id).cloned().unwrap_or_default();
-    BlogPostSummary {
-        title: item.metadata.get("title").cloned().unwrap_or_default(),
-        date: item.metadata.get("date").cloned().unwrap_or_default(),
-        author: item.metadata.get("author").cloned().unwrap_or_default(),
-        excerpt: String::new(),
-        content,
-        tags: split_tags(item.metadata.get("tags")),
-        url,
-        id,
+    let url = format!("{}.html", id.replace("src/", ""));
+    ItemSummary {
+        is_fallback: item.is_fallback,
+        ..ItemSummary::new(id, url, item.meta.clone(), &item.text)
     }
 }
 
-fn aggregate_tags(posts: &[&SiteItem]) -> Vec<TagCount> {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for item in posts {
-        for tag in split_tags(item.metadata.get("tags")) {
-            *counts.entry(tag).or_default() += 1;
-        }
-    }
-    counts
-        .into_iter()
-        .map(|(name, count)| TagCount { name, count })
-        .collect()
-}
-
-fn build_blog_index_store(
+/// Build the data store for site-level pages.
+///
+/// No item is singled out by folder: every item except the page itself goes
+/// into `items` with its full frontmatter, and templates decide what to show.
+fn build_site_store(
     items: &[SiteItem],
-    plain_text: &HashMap<String, String>,
-    title: String,
-    description: String,
+    config: &SiteConfig,
     search_index: String,
     languages: Vec<Language>,
-) -> BlogIndexStore {
-    let posts_items: Vec<&SiteItem> = items
+) -> SiteStore {
+    let page = items
         .iter()
-        .filter(|i| i.rel_path_str().contains("posts/"))
-        .collect();
+        .find(|i| i.rel_path_str() == LANDING_ID)
+        .map(|i| PageData {
+            summary: item_summary(i),
+            html: i.rendered.clone(),
+        });
 
-    BlogIndexStore {
-        title,
-        description,
-        content: String::new(),
-        posts: posts_items.iter().map(|i| post_summary(i, plain_text)).collect(),
-        tags: aggregate_tags(&posts_items),
-        recent_posts: posts_items
-            .iter()
-            .take(5)
-            .map(|i| post_summary(i, plain_text))
-            .collect(),
+    let mut summaries: Vec<ItemSummary> = items
+        .iter()
+        .filter(|i| i.rel_path_str() != LANDING_ID)
+        .map(item_summary)
+        .collect();
+    summaries.sort_by(|a, b| a.id.cmp(&b.id));
+
+    SiteStore {
+        site: config.site.clone(),
+        params: config.params.clone(),
+        page,
+        tags: aggregate_tags(&summaries),
+        items: summaries,
         search_index,
         languages,
     }
@@ -542,9 +529,16 @@ struct BuildContext<'a> {
     book_title: String,
     nav_tree: String,
     search_index: String,
-    landing_store: BlogIndexStore,
+    landing_store: SiteStore,
     chapter_stores: Vec<ChapterStore>,
     summary: Option<&'a Summary>,
+}
+
+/// `<input>/book.toml`, if present and valid (used for mdbook's `src` only;
+/// site metadata comes from [`SiteConfig`]).
+fn load_book_toml(input: &Path) -> Option<BookToml> {
+    let path = input.join("book.toml");
+    path.exists().then(|| BookToml::from_path(&path)).flatten()
 }
 
 /// Resolve the source directory: a configured non-default `book.src`, else
@@ -574,11 +568,8 @@ fn run_build(input: &Path, output: &Path, template: &Option<PathBuf>) -> Result<
 
     let source = template.as_deref().map(TemplateSource::resolve).transpose()?;
 
-    let book_toml = input
-        .join("book.toml")
-        .exists()
-        .then(|| BookToml::from_path(&input.join("book.toml")).unwrap_or_default());
-
+    let config = SiteConfig::load(input).map_err(|e| anyhow!(e))?;
+    let book_toml = load_book_toml(input);
     let src_dir = resolve_src_dir(input, book_toml.as_ref());
 
     let summary = src_dir
@@ -592,10 +583,7 @@ fn run_build(input: &Path, output: &Path, template: &Option<PathBuf>) -> Result<
         return run_build_i18n(input, output, source.as_ref(), &languages);
     }
 
-    let book_title = book_toml
-        .as_ref()
-        .and_then(|b| b.book.title.clone())
-        .unwrap_or_else(|| "Book".to_string());
+    let book_title = config.title_or("Book");
 
     let (search_docs, all_items) = scan_markdown_dir(&src_dir, output, &registry, None)?;
 
@@ -611,14 +599,7 @@ fn run_build(input: &Path, output: &Path, template: &Option<PathBuf>) -> Result<
         .map(|s| build_all_chapter_stores(&s.chapters, &all_items, &plain_text_map))
         .unwrap_or_default();
 
-    let landing_store = build_blog_index_store(
-        &all_items,
-        &plain_text_map,
-        book_title.clone(),
-        "A blog about Rust".to_string(),
-        search_index.clone(),
-        languages.clone(),
-    );
+    let landing_store = build_site_store(&all_items, &config, search_index.clone(), languages.clone());
 
     let ctx = BuildContext {
         book_title: book_title.clone(),
@@ -646,7 +627,7 @@ fn run_build(input: &Path, output: &Path, template: &Option<PathBuf>) -> Result<
     }
 
     write_root_index(output, source.as_ref(), summary.as_ref(), &book_title)?;
-    write_rss_feed(output, &all_items, &book_title, book_toml.as_ref())?;
+    write_rss_feed(output, &all_items, &book_title, &config.site.description)?;
 
     println!("Build completed successfully.");
     Ok(())
@@ -798,7 +779,7 @@ fn write_rss_feed(
     output: &Path,
     items: &[SiteItem],
     book_title: &str,
-    book_toml: Option<&BookToml>,
+    description: &str,
 ) -> Result<()> {
     let mut dated: Vec<&SiteItem> = items
         .iter()
@@ -813,10 +794,8 @@ fn write_rss_feed(
         date(b).cmp(&date(a))
     });
 
-    let description = book_toml
-        .and_then(|b| b.book.description.clone())
-        .unwrap_or_else(|| "Rendir site".to_string());
-    let mut feed = RssFeed::new(book_title, &description, "/");
+    let description = if description.is_empty() { "Rendir site" } else { description };
+    let mut feed = RssFeed::new(book_title, description, "/");
 
     for item in dated.into_iter().take(20) {
         let url = format!("{}.html", item.rel_path_str().replace("src/", ""));
@@ -917,15 +896,9 @@ fn run_build_i18n(
         eprintln!("Warning: i18n index build failed: {e}");
     }
 
-    let book_toml = input
-        .join("book.toml")
-        .exists()
-        .then(|| BookToml::from_path(&input.join("book.toml")).unwrap_or_default());
-    let src_dir = resolve_src_dir(input, book_toml.as_ref());
-    let book_title = book_toml
-        .as_ref()
-        .and_then(|b| b.book.title.clone())
-        .unwrap_or_else(|| "Site".to_string());
+    let config = SiteConfig::load(input).map_err(|e| anyhow!(e))?;
+    let src_dir = resolve_src_dir(input, load_book_toml(input).as_ref());
+    let book_title = config.title_or("Site");
 
     let hreflang_tags = generate_hreflang_tags(languages);
 
@@ -958,16 +931,9 @@ fn run_build_i18n(
             &mut all_items,
         )?;
 
-        let plain_text_map: HashMap<String, String> = search_docs
-            .iter()
-            .map(|d| (d.id.clone(), d.content.clone()))
-            .collect();
-
-        let landing_store = build_blog_index_store(
+        let landing_store = build_site_store(
             &all_items,
-            &plain_text_map,
-            book_title.clone(),
-            format!("{book_title} - {}", lang.name),
+            &config,
             build_search_index(&search_docs),
             languages.to_vec(),
         );
@@ -1041,7 +1007,7 @@ fn render_i18n_page(
     item: &SiteItem,
     lang: &Language,
     is_slideshow: bool,
-    landing_store: &BlogIndexStore,
+    landing_store: &SiteStore,
     hreflang_tags: &str,
     i18n: &I18nBuilder,
 ) -> String {

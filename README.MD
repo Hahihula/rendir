@@ -212,6 +212,32 @@ tags: [rust, static-site, markdown]
 # Content starts here
 ```
 
+Frontmatter values keep their YAML types (strings, numbers, booleans, lists,
+nested maps) and are available to Vue templates as `meta`. Simple
+`{{ key }}` placeholders in string templates see a flattened view (lists joined
+with `,`; nested maps omitted).
+
+### Site Configuration
+
+Put a `rendir.toml` in the input directory:
+
+```toml
+[site]
+title = "My site"
+description = "What it is about"
+base_url = "https://example.gitlab.io/"
+author = "me"
+language = "en"
+
+[params]   # free-form; passed to templates untouched as `params`
+links = [{ label = "GitHub", url = "https://github.com/me" }]
+```
+
+Unknown keys in `[site]` are an error (to catch typos) — anything custom
+belongs in `[params]`. A broken `rendir.toml` fails the build. Without a
+`rendir.toml`, the title, description, authors and language are read from an
+mdbook `book.toml` if there is one.
+
 ### Vue Store Data
 
 Each template receives its data via an embedded JSON script tag:
@@ -235,17 +261,34 @@ Vue parses this and uses it as reactive store data.
 }
 ```
 
-#### BlogIndexStore
+#### SiteStore (blog landing page)
+
+Rendir is data driven: it does not decide what a "post", "project" or "page"
+is. Every markdown file becomes an item carrying its **full frontmatter,
+typed, exactly as written** in `meta`, and the template decides what to show
+(the built-in blog template lists every item with a `date`, newest first).
 
 ```javascript
 {
-  title: "Blog Title",
-  description: "A blog about...",
-  posts: [{ id, title, date, author, excerpt, tags, url }],
-  tags: [{ name: "rust", count: 3 }],
-  recent_posts: [...],
-  search_index: "{...}",  // JSON-serialized search index
-  languages: [            // Available languages for i18n
+  site: { title, description, base_url, author, language },  // [site] from rendir.toml
+  params: { ... },          // [params] from rendir.toml, untouched
+  page: {                   // the page being rendered (landing.md), if present
+    id, url, meta, tags, excerpt, words,
+    html: "<p>...</p>"      // its rendered body
+  },
+  items: [                  // every other item, sorted by id
+    {
+      id: "posts/hello",            // path without .md
+      url: "posts/hello.html",
+      meta: { title: "Hello", date: "2024-01-15", draft: false, hero: { art: "chip" } },
+      tags: ["rust", "intro"],      // meta.tags normalised (list or comma string)
+      excerpt: "...",               // meta.description, else first ~150 chars of text
+      words: 312
+    }
+  ],
+  tags: [{ name: "rust", count: 3 }],   // over items, most used first
+  search_index: "{...}",    // JSON-serialized search index (doc ids = item ids)
+  languages: [              // Available languages for i18n
     { code: "en", name: "English", is_default: true },
     { code: "de", name: "Deutsch", is_default: false }
   ]

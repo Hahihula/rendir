@@ -10,11 +10,20 @@ pub struct ContentItem {
     /// Raw content
     pub content: String,
 
-    /// Metadata extracted from frontmatter or inferred
+    /// Frontmatter flattened to strings (lists joined with `,`; nested maps
+    /// omitted). Convenience view for simple `{{ key }}` templates.
     pub metadata: HashMap<String, String>,
+
+    /// Frontmatter as typed JSON, exactly as written (`{}` if none).
+    #[serde(default = "empty_object")]
+    pub meta: serde_json::Value,
 
     /// Rendered HTML content
     pub rendered_content: Option<String>,
+
+    /// Plain text of the rendered content (whitespace-normalised).
+    #[serde(default)]
+    pub text: String,
 
     /// Related content items (by reference)
     pub related_items: Vec<RelatedContent>,
@@ -39,6 +48,10 @@ pub struct ContentItem {
     pub is_fallback: bool,
 }
 
+fn empty_object() -> serde_json::Value {
+    serde_json::Value::Object(Default::default())
+}
+
 /// Represents a translation of a page
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Translation {
@@ -54,7 +67,7 @@ pub struct Translation {
 }
 
 /// Represents a supported language
-#[derive(serde::Serialize, serde::Deserialize, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Language {
     /// Language code (e.g., "en", "de", "cs", "zh")
     pub code: String,
@@ -132,30 +145,120 @@ pub struct SlideshowStore {
     pub images: std::collections::HashMap<String, String>,
 }
 
-/// Vue store data for a blog post
-#[derive(serde::Serialize, serde::Deserialize)]
-pub struct BlogPostStore {
-    pub title: String,
-    pub author: String,
-    pub date: String,
-    pub category: String,
-    pub tags: Vec<String>,
-    pub content: String,
-    pub images: Vec<String>,
-    /// Available translations for this post
-    #[serde(default)]
-    pub translations: Vec<Translation>,
-}
+// -----------------------------------------------------------------------------
+// Site store — data-driven model shared by site-level (blog-like) templates
+// -----------------------------------------------------------------------------
 
-/// Vue store data for the blog index
-#[derive(serde::Serialize, serde::Deserialize)]
-pub struct BlogIndexStore {
+/// Excerpt length (characters) used when an item has no `description`.
+pub const EXCERPT_CHARS: usize = 150;
+
+/// Site-wide metadata, from `rendir.toml` `[site]` (or `book.toml` fallback).
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct SiteMeta {
     pub title: String,
     pub description: String,
-    pub content: String,
-    pub posts: Vec<BlogPostSummary>,
+    /// Public root URL, e.g. `https://example.gitlab.io/`. Empty if unknown.
+    pub base_url: String,
+    pub author: String,
+    /// Default content language code, e.g. `en`.
+    pub language: String,
+}
+
+/// Summary of one content item. Carries the item's full frontmatter in `meta`
+/// (typed, exactly as written) plus a few derived fields; templates decide
+/// what an item *is* (post, project, page, …) by looking at `meta`.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct ItemSummary {
+    /// Source path relative to the content root, without `.md`.
+    pub id: String,
+    /// Output URL relative to the site (or language) root.
+    pub url: String,
+    /// Frontmatter as a JSON object (`{}` when there is none).
+    pub meta: serde_json::Value,
+    /// `meta.tags` normalised to a list (accepts a list or a comma string).
+    pub tags: Vec<String>,
+    /// `meta.description` if it is a string, else the start of the text.
+    pub excerpt: String,
+    /// Word count of the item's plain text.
+    pub words: usize,
+    /// Whether this item was filled in from another language (i18n only).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_fallback: bool,
+}
+
+impl ItemSummary {
+    pub fn new(id: String, url: String, meta: serde_json::Value, text: &str) -> Self {
+        let tags = tags_from_meta(&meta);
+        let excerpt = match meta.get("description").and_then(|d| d.as_str()) {
+            Some(desc) if !desc.trim().is_empty() => desc.trim().to_string(),
+            _ => {
+                // Don't start the excerpt by repeating the title (a leading
+                // `# Title` heading in the body).
+                let title = meta.get("title").and_then(|t| t.as_str()).unwrap_or("").trim();
+                let body = match text.strip_prefix(title) {
+                    Some(rest) if !title.is_empty() && rest.starts_with(char::is_whitespace) => rest,
+                    _ => text,
+                };
+                crate::text::excerpt(body, EXCERPT_CHARS)
+            }
+        };
+        Self {
+            id,
+            url,
+            meta,
+            tags,
+            excerpt,
+            words: crate::text::word_count(text),
+            is_fallback: false,
+        }
+    }
+
+    /// `meta.title` if it is a string.
+    pub fn title(&self) -> Option<&str> {
+        self.meta.get("title").and_then(|t| t.as_str())
+    }
+}
+
+/// Normalise `meta.tags` (a YAML list or a comma-separated string) to a list.
+pub fn tags_from_meta(meta: &serde_json::Value) -> Vec<String> {
+    let scalar = |v: &serde_json::Value| match v {
+        serde_json::Value::String(s) => Some(s.trim().to_string()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    };
+    match meta.get("tags") {
+        Some(serde_json::Value::Array(list)) => list.iter().filter_map(scalar).collect(),
+        Some(serde_json::Value::String(s)) => s.split(',').map(|t| t.trim().to_string()).collect(),
+        Some(other) => scalar(other).into_iter().collect(),
+        None => Vec::new(),
+    }
+    .into_iter()
+    .filter(|t| !t.is_empty())
+    .collect()
+}
+
+/// The page currently being rendered: its summary plus rendered HTML.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct PageData {
+    #[serde(flatten)]
+    pub summary: ItemSummary,
+    pub html: String,
+}
+
+/// Store embedded into site-level templates as `STORE_DATA`.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct SiteStore {
+    pub site: SiteMeta,
+    /// Free-form `[params]` from `rendir.toml`, passed through untouched.
+    pub params: serde_json::Value,
+    /// The page being rendered (e.g. the landing page), if any.
+    pub page: Option<PageData>,
+    /// Every other content item, sorted by `id`.
+    pub items: Vec<ItemSummary>,
+    /// Tag counts over `items`, most used first.
     pub tags: Vec<TagCount>,
-    pub recent_posts: Vec<BlogPostSummary>,
     /// JSON-serialized BuiltSearchIndex for client-side full-text search
     #[serde(default)]
     pub search_index: String,
@@ -164,23 +267,26 @@ pub struct BlogIndexStore {
     pub languages: Vec<Language>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-pub struct BlogPostSummary {
-    pub id: String,
-    pub title: String,
-    pub date: String,
-    pub author: String,
-    pub excerpt: String,
-    #[serde(default)]
-    pub content: String,
-    pub tags: Vec<String>,
-    pub url: String,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct TagCount {
     pub name: String,
     pub count: usize,
+}
+
+/// Count tags over items; sorted by count (desc), then name.
+pub fn aggregate_tags<'a>(items: impl IntoIterator<Item = &'a ItemSummary>) -> Vec<TagCount> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for item in items {
+        for tag in &item.tags {
+            *counts.entry(tag.clone()).or_default() += 1;
+        }
+    }
+    let mut tags: Vec<TagCount> = counts
+        .into_iter()
+        .map(|(name, count)| TagCount { name, count })
+        .collect();
+    tags.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    tags
 }
 
 /// Vue store data for mdbook
@@ -217,4 +323,44 @@ pub struct ChapterStore {
 pub struct ChapterNav {
     pub title: String,
     pub url: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tags_accept_list_or_comma_string() {
+        assert_eq!(tags_from_meta(&json!({ "tags": ["a", " b ", 3] })), ["a", "b", "3"]);
+        assert_eq!(tags_from_meta(&json!({ "tags": "meta, rust,, vue" })), ["meta", "rust", "vue"]);
+        assert!(tags_from_meta(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn excerpt_prefers_description() {
+        let with = ItemSummary::new("a".into(), "a.html".into(), json!({ "description": " Desc " }), "Body text");
+        assert_eq!(with.excerpt, "Desc");
+        let without = ItemSummary::new("b".into(), "b.html".into(), json!({}), "Body text");
+        assert_eq!(without.excerpt, "Body text");
+        assert_eq!(without.words, 2);
+    }
+
+    #[test]
+    fn excerpt_skips_leading_title() {
+        let meta = json!({ "title": "Rust" });
+        let s = ItemSummary::new("a".into(), "a".into(), meta.clone(), "Rust Rust is great");
+        assert_eq!(s.excerpt, "Rust is great");
+        // Only a whole-word prefix is skipped.
+        let s = ItemSummary::new("b".into(), "b".into(), meta, "Rustaceans unite");
+        assert_eq!(s.excerpt, "Rustaceans unite");
+    }
+
+    #[test]
+    fn tag_counts_sorted_by_count_then_name() {
+        let item = |tags: serde_json::Value| ItemSummary::new("x".into(), "x".into(), json!({ "tags": tags }), "");
+        let items = [item(json!(["b", "a"])), item(json!(["b"])), item(json!(["c"]))];
+        let names: Vec<_> = aggregate_tags(&items).into_iter().map(|t| (t.name, t.count)).collect();
+        assert_eq!(names, [("b".to_string(), 2), ("a".to_string(), 1), ("c".to_string(), 1)]);
+    }
 }

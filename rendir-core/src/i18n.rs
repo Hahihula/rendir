@@ -50,7 +50,10 @@ impl I18nBuilder {
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default();
 
-                if !code.starts_with('.') && !code.is_empty() {
+                // Only folders named like a language code count; ordinary
+                // content folders (`posts/`, `projects/`) must not turn the
+                // site into a multi-language build.
+                if is_language_code(&code) {
                     let has_markdown = std::fs::read_dir(&path)
                         .ok()
                         .map(|entries| {
@@ -84,6 +87,7 @@ impl I18nBuilder {
                 lang.is_default = true;
             }
         }
+        languages.sort_by(|a, b| a.code.cmp(&b.code));
 
         languages
     }
@@ -246,6 +250,19 @@ impl I18nBuilder {
     }
 }
 
+/// Whether a folder name looks like a language code: two lowercase letters,
+/// optionally followed by a region/script subtag (`en`, `cs`, `pt-BR`,
+/// `zh-Hant`).
+pub fn is_language_code(name: &str) -> bool {
+    let (lang, region) = match name.split_once('-') {
+        Some((l, r)) => (l, Some(r)),
+        None => (name, None),
+    };
+    lang.len() == 2
+        && lang.chars().all(|c| c.is_ascii_lowercase())
+        && region.is_none_or(|r| (2..=4).contains(&r.len()) && r.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
 impl Language {
     pub fn native_name(code: &str) -> String {
         match code {
@@ -292,6 +309,29 @@ use walkdir::WalkDir;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_codes() {
+        for ok in ["en", "cs", "pt-BR", "zh-Hant", "en-US"] {
+            assert!(is_language_code(ok), "{ok}");
+        }
+        for not in ["posts", "projects", "img", "EN", "e", "en-", "en-toolong", ".git", ""] {
+            assert!(!is_language_code(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn content_folders_are_not_languages() {
+        // Regression: any two folders with markdown triggered an i18n build.
+        let dir = tempfile::tempdir().unwrap();
+        for sub in ["posts", "projects"] {
+            std::fs::create_dir(dir.path().join(sub)).unwrap();
+            std::fs::write(dir.path().join(sub).join("a.md"), "x").unwrap();
+        }
+        let langs = I18nBuilder::detect_languages(dir.path());
+        assert_eq!(langs.len(), 1);
+        assert_eq!(langs[0].code, "en");
+    }
 
     #[test]
     fn test_language_native_names() {
