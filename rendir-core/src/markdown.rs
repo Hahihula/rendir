@@ -120,70 +120,129 @@ fn process_components(content: &str, registry: &ComponentRegistry) -> String {
         .to_string()
 }
 
-/// Extract frontmatter and content from markdown
-/// Extract frontmatter and content from markdown
-fn extract_frontmatter(content: &str) -> (HashMap<String, String>, &str) {
-    let mut metadata = HashMap::new();
+/// Parsed YAML frontmatter.
+struct Frontmatter {
+    /// Flattened string view (see [`ContentItem::metadata`]).
+    strings: HashMap<String, String>,
+    /// Typed view, always a JSON object.
+    meta: serde_json::Value,
+}
 
-    // Check if the content starts with "---" (frontmatter delimiter)
-    if let Some(stripped) = content.strip_prefix("---") {
-        if let Some(end_index) = stripped.find("\n---\n") {
-            // Handle Unix line endings (\n)
-            let frontmatter = &stripped[..end_index];
-            let content_start = 3 + end_index + 5; // 3 for "---", 5 for "\n---\n"
+/// Split a document into frontmatter and body.
+///
+/// Frontmatter is a leading `---` line, YAML, and a closing `---` line (LF or
+/// CRLF; the closing line may be the last line of the file). Invalid YAML is
+/// reported on stderr and treated as empty frontmatter.
+fn extract_frontmatter(content: &str) -> (Frontmatter, &str) {
+    let empty = Frontmatter {
+        strings: HashMap::new(),
+        meta: serde_json::Value::Object(Default::default()),
+    };
 
-            // Parse YAML frontmatter
-            if let Ok(yaml_map) = serde_yaml::from_str::<serde_yaml::Value>(frontmatter)
-                && let Some(map) = yaml_map.as_mapping()
-            {
-                for (key, value) in map {
-                    if let Some(key_str) = key.as_str() {
-                        let value_str = if let Some(seq) = value.as_sequence() {
-                            seq.iter()
-                                .filter_map(|v| v.as_str())
-                                .collect::<Vec<_>>()
-                                .join(",")
-                        } else {
-                            value.as_str().unwrap_or_default().to_string()
-                        };
-                        if !value_str.is_empty() {
-                            metadata.insert(key_str.to_string(), value_str);
-                        }
-                    }
-                }
-            }
-            return (metadata, &content[content_start..]);
-        } else if let Some(end_index) = stripped.find("\r\n---\r\n") {
-            // Handle Windows line endings (\r\n)
-            let frontmatter = &stripped[..end_index];
-            let content_start = 3 + end_index + 7; // 3 for "---", 7 for "\r\n---\r\n"
+    let Some((yaml, body)) = split_frontmatter(content) else {
+        return (empty, content);
+    };
 
-            // Parse YAML frontmatter
-            if let Ok(yaml_map) = serde_yaml::from_str::<serde_yaml::Value>(frontmatter)
-                && let Some(map) = yaml_map.as_mapping()
-            {
-                for (key, value) in map {
-                    if let Some(key_str) = key.as_str() {
-                        let value_str = if let Some(seq) = value.as_sequence() {
-                            seq.iter()
-                                .filter_map(|v| v.as_str())
-                                .collect::<Vec<_>>()
-                                .join(",")
-                        } else {
-                            value.as_str().unwrap_or_default().to_string()
-                        };
-                        if !value_str.is_empty() {
-                            metadata.insert(key_str.to_string(), value_str);
-                        }
-                    }
-                }
-            }
-            return (metadata, &content[content_start..]);
+    let value = match serde_yaml::from_str::<serde_yaml::Value>(yaml) {
+        Ok(v) => yaml_to_json(v),
+        Err(e) => {
+            eprintln!("Warning: invalid frontmatter YAML ignored: {e}");
+            return (empty, body);
         }
-    }
+    };
+    let serde_json::Value::Object(map) = value else {
+        // Empty frontmatter (`null`) or a non-mapping document.
+        return (empty, body);
+    };
 
-    // No frontmatter found, return empty metadata and full content
-    (metadata, content)
+    let strings = map
+        .iter()
+        .filter_map(|(k, v)| flatten_scalar_or_list(v).map(|s| (k.clone(), s)))
+        .filter(|(_, s)| !s.is_empty())
+        .collect();
+
+    (
+        Frontmatter {
+            strings,
+            meta: serde_json::Value::Object(map),
+        },
+        body,
+    )
+}
+
+/// Find the YAML between the opening and closing `---` lines.
+fn split_frontmatter(content: &str) -> Option<(&str, &str)> {
+    let first_line_end = content.find('\n')?;
+    if content[..first_line_end].trim_end_matches('\r') != "---" {
+        return None;
+    }
+    let yaml_start = first_line_end + 1;
+    let mut pos = yaml_start;
+    while pos <= content.len() {
+        let line_end = content[pos..].find('\n').map_or(content.len(), |i| pos + i);
+        if content[pos..line_end].trim_end_matches('\r') == "---" {
+            let body_start = (line_end + 1).min(content.len());
+            return Some((&content[yaml_start..pos], &content[body_start..]));
+        }
+        if line_end == content.len() {
+            break;
+        }
+        pos = line_end + 1;
+    }
+    None
+}
+
+/// Convert YAML to JSON, stringifying non-string mapping keys and unwrapping
+/// YAML tags.
+fn yaml_to_json(value: serde_yaml::Value) -> serde_json::Value {
+    use serde_json::Value as J;
+    use serde_yaml::Value as Y;
+    match value {
+        Y::Null => J::Null,
+        Y::Bool(b) => J::Bool(b),
+        Y::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                J::from(i)
+            } else if let Some(u) = n.as_u64() {
+                J::from(u)
+            } else {
+                n.as_f64()
+                    .and_then(serde_json::Number::from_f64)
+                    .map_or(J::Null, J::Number)
+            }
+        }
+        Y::String(s) => J::String(s),
+        Y::Sequence(seq) => J::Array(seq.into_iter().map(yaml_to_json).collect()),
+        Y::Mapping(map) => J::Object(
+            map.into_iter()
+                .filter_map(|(k, v)| {
+                    let key = match yaml_to_json(k) {
+                        J::String(s) => s,
+                        J::Null => return None,
+                        other => other.to_string(),
+                    };
+                    Some((key, yaml_to_json(v)))
+                })
+                .collect(),
+        ),
+        Y::Tagged(tagged) => yaml_to_json(tagged.value),
+    }
+}
+
+/// String view of a frontmatter value: scalars as text, lists of scalars
+/// joined with `,`; `None` for maps and nested lists.
+fn flatten_scalar_or_list(value: &serde_json::Value) -> Option<String> {
+    use serde_json::Value as J;
+    let scalar = |v: &J| match v {
+        J::String(s) => Some(s.clone()),
+        J::Number(n) => Some(n.to_string()),
+        J::Bool(b) => Some(b.to_string()),
+        _ => None,
+    };
+    match value {
+        J::Array(items) => Some(items.iter().filter_map(scalar).collect::<Vec<_>>().join(",")),
+        other => scalar(other),
+    }
 }
 
 /// Parse markdown content into a ContentItem with component support
@@ -198,7 +257,7 @@ pub fn parse_markdown_with_path(
     path: Option<PathBuf>,
 ) -> ContentItem {
     // Extract frontmatter
-    let (metadata, content_without_frontmatter) = extract_frontmatter(content);
+    let (frontmatter, content_without_frontmatter) = extract_frontmatter(content);
 
     // Process components if registry is provided
     let processed_content = if let Some(reg) = registry {
@@ -233,7 +292,9 @@ pub fn parse_markdown_with_path(
     ContentItem {
         path,
         content: content.to_string(),
-        metadata,
+        metadata: frontmatter.strings,
+        meta: frontmatter.meta,
+        text: crate::text::html_to_text(&html_output),
         rendered_content: Some(html_output),
         related_items: Vec::new(),
         image_references: local_references,
@@ -340,5 +401,69 @@ pub fn resolve_image_path(relative_path: &str, source_dir: &Path) -> PathBuf {
         PathBuf::from(relative_path)
     } else {
         source_dir.join(relative_path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn frontmatter_keeps_types() {
+        let md = "---\ntitle: Hello\ndate: 2026-11-22\nweight: 3\nratio: 0.5\ndraft: false\ntags: [a, b]\nhero:\n  art: chip\n  lines: [1, 2]\n---\nBody\n";
+        let item = parse_markdown(md, None);
+        assert_eq!(
+            item.meta,
+            json!({
+                "title": "Hello",
+                "date": "2026-11-22",
+                "weight": 3,
+                "ratio": 0.5,
+                "draft": false,
+                "tags": ["a", "b"],
+                "hero": { "art": "chip", "lines": [1, 2] }
+            })
+        );
+    }
+
+    #[test]
+    fn frontmatter_string_view_keeps_scalars() {
+        // Regression: numbers and booleans used to be dropped.
+        let md = "---\nweight: 3\ndraft: false\ntags: [a, b]\nhero:\n  art: chip\n---\nBody\n";
+        let item = parse_markdown(md, None);
+        assert_eq!(item.metadata.get("weight").map(String::as_str), Some("3"));
+        assert_eq!(item.metadata.get("draft").map(String::as_str), Some("false"));
+        assert_eq!(item.metadata.get("tags").map(String::as_str), Some("a,b"));
+        assert!(!item.metadata.contains_key("hero"));
+    }
+
+    #[test]
+    fn frontmatter_yaml_comments_are_ignored() {
+        let item = parse_markdown("---\ndate: 2026-10-01   # adjust later\n---\nx\n", None);
+        assert_eq!(item.meta["date"], "2026-10-01");
+    }
+
+    #[test]
+    fn frontmatter_crlf_and_eof_delimiters() {
+        let crlf = parse_markdown("---\r\ntitle: A\r\n---\r\nBody\r\n", None);
+        assert_eq!(crlf.meta["title"], "A");
+        assert!(crlf.rendered_content.unwrap().contains("Body"));
+
+        let eof = parse_markdown("---\ntitle: B\n---", None);
+        assert_eq!(eof.meta["title"], "B");
+    }
+
+    #[test]
+    fn no_or_invalid_frontmatter_gives_empty_object() {
+        assert_eq!(parse_markdown("# Hi\n", None).meta, json!({}));
+        assert_eq!(parse_markdown("---\n: [\n---\nx\n", None).meta, json!({}));
+        assert_eq!(parse_markdown("---\n---\nx\n", None).meta, json!({}));
+    }
+
+    #[test]
+    fn text_is_extracted_from_rendered_html() {
+        let item = parse_markdown("Point it at a **directory**.\n\n- one\n- two\n", None);
+        assert_eq!(item.text, "Point it at a directory. one two");
     }
 }

@@ -26,48 +26,46 @@ Rust processes Markdown and outputs a **Vue Store** (JSON data structure) embedd
 
 Rust provides this JSON to the Vue SPA via `<script id="store-data">`:
 
-### BlogIndexStore (Landing Page)
+### SiteStore (Landing Page)
 
 ```javascript
 {
-  title: "Blog Title",
-  description: "A blog about Rust",
-  content: "",
-  posts: [
+  site: { title: "Rendir Blog", description: "...", base_url: "", author: "", language: "" },
+  params: {},
+  page: { id: "landing", url: "landing.html", meta: { title: "..." }, html: "<h1>...</h1>", ... },
+  items: [
     {
       id: "posts/2024-01-15-welcome",
-      title: "Welcome to My Blog",
-      date: "2024-01-15",
-      author: "Jane Doe",
-      excerpt: "",
+      url: "posts/2024-01-15-welcome.html",
+      meta: { title: "Welcome to My Blog", date: "2024-01-15", author: "Jane Doe", tags: "intro, welcome" },
       tags: ["intro", "welcome"],
-      url: "posts/2024-01-15-welcome.html"
+      excerpt: "First ~150 characters of the post, or its description…",
+      words: 230
     }
-    // ... more posts
+    // ... every other item
   ],
   tags: [
     { name: "rust", count: 3 },
     { name: "programming", count: 5 }
-  ],
-  recent_posts: [
-    // same structure as posts, limited to 5
   ]
 }
 ```
 
+See the main README for the full description. Site title and description come
+from [`content/rendir.toml`](content/rendir.toml).
+
 ## Frontmatter Fields
 
-All blog posts support these frontmatter fields:
+Any frontmatter is passed to the template as `meta`, with its YAML types. The
+built-in blog template uses:
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `title` | string | Yes | Post title |
-| `date` | date | Yes | Publication date (YYYY-MM-DD) |
-| `author` | string | No | Author name (default: "Unknown Author") |
-| `tags` | string | No | Comma-separated tags or YAML array |
-| `category` | string | No | Category for grouping |
-| `publish` | boolean | No | Must be `true` to appear (default: false) |
-| `draft` | boolean | No | Set `true` to exclude from build |
+| Field | Type | Description |
+|-------|------|-------------|
+| `title` | string | Post title (falls back to the file path) |
+| `date` | date | Publication date (YYYY-MM-DD). Items **with** a date are listed as posts, newest first |
+| `author` | string | Author name, shown if present |
+| `tags` | string or list | Comma-separated tags or YAML array |
+| `description` | string | Used as the excerpt; otherwise the start of the text is used |
 
 ## Tags Syntax
 
@@ -142,10 +140,10 @@ const store = JSON.parse(
   document.getElementById('store-data').textContent
 );
 
-// Access posts
-store.posts.forEach(post => {
-  console.log(post.title, post.url);
-});
+// Every item, with its full frontmatter in `meta`
+store.items
+  .filter(item => item.meta.date)
+  .forEach(item => console.log(item.meta.title, item.url, item.excerpt));
 ```
 
 ## WASM Compatibility

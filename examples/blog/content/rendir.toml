@@ -1,0 +1,11 @@
+[site]
+title = "My Rust Blog"
+description = "A place where I write about Rust, web development, and open source."
+author = "Jane Doe"
+language = "en"
+
+# Free-form data for templates, available as `store.params`.
+[params]
+links = [
+  { label = "GitLab", url = "https://gitlab.com/hahihula/rendir" },
+]

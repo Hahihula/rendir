@@ -1,9 +1,15 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// `[book]` table of an mdbook `book.toml`. Every field is optional, as in
+/// mdbook itself (a missing `src` means the default `src`).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct BookConfig {
     pub title: Option<String>,
+    /// mdbook's field: a list of authors.
+    pub authors: Vec<String>,
+    /// Single-author shorthand (not mdbook; kept for convenience).
     pub author: Option<String>,
     pub description: Option<String>,
     pub src: String,
@@ -19,13 +25,28 @@ pub struct RustConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct BookToml {
+    #[serde(default)]
     pub book: BookConfig,
     pub rust: Option<RustConfig>,
 }
 
 impl BookToml {
     pub fn parse(content: &str) -> Option<Self> {
-        toml::from_str(content).ok()
+        Self::try_parse(content).ok()
+    }
+
+    /// Like [`BookToml::parse`] but keeps the error message.
+    pub fn try_parse(content: &str) -> Result<Self, String> {
+        toml::from_str(content).map_err(|e| e.to_string())
+    }
+
+    /// Display author: `authors` joined with `, `, else `author`.
+    pub fn author(&self) -> Option<String> {
+        if !self.book.authors.is_empty() {
+            Some(self.book.authors.join(", "))
+        } else {
+            self.book.author.clone()
+        }
     }
 
     pub fn from_path(path: &Path) -> Option<Self> {
@@ -163,6 +184,21 @@ edition = "2021"
         assert_eq!(config.book.title, Some("My Book".to_string()));
         assert_eq!(config.book.author, Some("Test Author".to_string()));
         assert_eq!(config.book.src, "src");
+    }
+
+    #[test]
+    fn test_parse_book_toml_mdbook_style_without_src() {
+        // Regression: `src` used to be required, so this failed to parse and
+        // the site title silently fell back to "Book".
+        let content = r#"
+[book]
+title = "hahihula"
+authors = ["A", "B"]
+"#;
+        let config = BookToml::parse(content).unwrap();
+        assert_eq!(config.book.title.as_deref(), Some("hahihula"));
+        assert_eq!(config.book.src, "");
+        assert_eq!(config.author().as_deref(), Some("A, B"));
     }
 
     #[test]

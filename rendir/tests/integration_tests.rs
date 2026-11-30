@@ -795,3 +795,80 @@ title: Test
     assert!(!item.remote_references.is_empty());
     assert!(item.image_references.len() >= 1);
 }
+
+/// Extract and parse the `STORE_DATA` JSON embedded in a generated page.
+fn embedded_store(html: &str) -> serde_json::Value {
+    let start_tag = r#"<script id="store-data" type="application/json">"#;
+    let start = html.find(start_tag).expect("store-data script") + start_tag.len();
+    let end = start + html[start..].find("</script>").expect("end of store-data");
+    serde_json::from_str(&html[start..end]).expect("valid store JSON")
+}
+
+#[test]
+fn test_blog_site_store_is_data_driven() {
+    let temp_dir = TempDir::new().unwrap();
+    let content = temp_dir.path().join("content");
+    let output = temp_dir.path().join("output");
+    fs::create_dir_all(content.join("posts")).unwrap();
+    fs::create_dir_all(content.join("projects")).unwrap();
+
+    fs::write(
+        content.join("rendir.toml"),
+        "[site]\ntitle = \"hahihula\"\ndescription = \"Maker\"\n\n[params]\nsince = 2008\n",
+    )
+    .unwrap();
+    // book.toml must not override rendir.toml
+    fs::write(content.join("book.toml"), "[book]\ntitle = \"Book\"\n").unwrap();
+    fs::write(
+        content.join("landing.md"),
+        "---\ntitle: Home\n---\nIntro <b>text</b> </script> end\n",
+    )
+    .unwrap();
+    fs::write(
+        content.join("posts/hello.md"),
+        "---\ntitle: Hello\ndate: 2026-11-22\ntags: meta, rust\n---\nPoint it at a directory. Watch out for </script> tags.\n",
+    )
+    .unwrap();
+    fs::write(
+        content.join("projects/thing.md"),
+        "---\ntitle: Thing\ntype: project\nweight: 2\ndescription: A thing.\n---\nBody\n",
+    )
+    .unwrap();
+
+    Command::cargo_bin("rendir")
+        .unwrap()
+        .args(["build", "--input"])
+        .arg(&content)
+        .arg("--output")
+        .arg(&output)
+        .args(["--template", "blog"])
+        .assert()
+        .success();
+
+    let landing = fs::read_to_string(output.join("landing.html")).unwrap();
+    assert!(landing.contains("<title>Home</title>"), "page title fills <title>");
+    let store = embedded_store(&landing);
+
+    assert_eq!(store["site"]["title"], "hahihula");
+    assert_eq!(store["site"]["description"], "Maker");
+    assert_eq!(store["params"]["since"], 2008);
+    assert_eq!(store["page"]["meta"]["title"], "Home");
+    assert!(store["page"]["html"].as_str().unwrap().contains("<b>text</b>"));
+    // Raw `</script>` in content must not terminate the store script early.
+    assert!(store["page"]["html"].as_str().unwrap().contains("</script> end"));
+
+    // Items are not filtered by folder; sorted by id.
+    let items = store["items"].as_array().unwrap();
+    let ids: Vec<_> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["posts/hello", "projects/thing"]);
+
+    let hello = &items[0];
+    assert_eq!(hello["url"], "posts/hello.html");
+    assert_eq!(hello["tags"], serde_json::json!(["meta", "rust"]));
+    assert!(hello["excerpt"].as_str().unwrap().starts_with("Point it at a directory."));
+
+    let thing = &items[1];
+    assert_eq!(thing["meta"]["weight"], 2, "frontmatter keeps its types");
+    assert_eq!(thing["meta"]["type"], "project");
+    assert_eq!(thing["excerpt"], "A thing.");
+}

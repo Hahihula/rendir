@@ -5,6 +5,8 @@ pub mod mdbook;
 pub mod render;
 pub mod rss;
 pub mod search;
+pub mod site;
+pub mod text;
 pub mod types;
 pub mod vue;
 
@@ -17,9 +19,10 @@ pub use render::{
     serialize_slideshow_store,
 };
 pub use search::{BuiltSearchIndex, DocMeta, SearchDocument, SearchIndex, SearchResult};
+pub use site::SiteConfig;
 pub use types::{
-    ChapterNav, ChapterStore, Language, MdBookStore, Slide, SlideLayout, SlideshowStore,
-    Translation,
+    ChapterNav, ChapterStore, ItemSummary, Language, MdBookStore, PageData, SiteMeta, SiteStore,
+    Slide, SlideLayout, SlideshowStore, TagCount, Translation,
 };
 pub use vue::{VueComponent, VueRegistry, parse_vue_component};
 

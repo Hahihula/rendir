@@ -110,66 +110,9 @@ fn xml_escape(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+/// Strip tags and decode entities; see [`crate::text::html_to_text`].
 pub fn strip_html(html: &str) -> String {
-    let mut result = String::with_capacity(html.len());
-    let mut in_tag = false;
-    let mut in_entity = false;
-    let mut entity_buf = String::new();
-    for c in html.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' if in_tag => in_tag = false,
-            '&' if !in_tag => {
-                in_entity = true;
-                entity_buf.clear();
-                entity_buf.push('&');
-            }
-            ';' if in_entity => {
-                in_entity = false;
-                entity_buf.push(';');
-                result.push_str(&decode_html_entity(&entity_buf));
-            }
-            _ if in_entity => entity_buf.push(c),
-            _ if !in_tag => result.push(c),
-            _ => {}
-        }
-    }
-    let mut cleaned = String::with_capacity(result.len());
-    let mut prev_was_space = false;
-    for c in result.chars() {
-        if c.is_whitespace() {
-            if !prev_was_space {
-                cleaned.push(' ');
-                prev_was_space = true;
-            }
-        } else {
-            cleaned.push(c);
-            prev_was_space = false;
-        }
-    }
-    cleaned.trim().to_string()
-}
-
-fn decode_html_entity(entity: &str) -> String {
-    match entity {
-        "&amp;" => "&".to_string(),
-        "&lt;" => "<".to_string(),
-        "&gt;" => ">".to_string(),
-        "&quot;" => "\"".to_string(),
-        "&apos;" => "'".to_string(),
-        "&nbsp;" => " ".to_string(),
-        _ => {
-            if entity.starts_with("&#") && entity.ends_with(';') {
-                let num_str = &entity[2..entity.len() - 1];
-                if let Ok(code) = num_str.parse::<u32>()
-                    && let Some(ch) = char::from_u32(code)
-                {
-                    return ch.to_string();
-                }
-            }
-            entity.to_string()
-        }
-    }
+    crate::text::html_to_text(html)
 }
 
 pub fn parse_date_to_rfc2822(date_str: &str) -> String {

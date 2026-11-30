@@ -1,5 +1,5 @@
 use crate::types::{
-    BlogIndexStore, ChapterStore, ContentItem, MdBookStore, Slide, SlideLayout, SlideshowStore,
+    ChapterStore, ContentItem, MdBookStore, SiteStore, Slide, SlideLayout, SlideshowStore,
 };
 use std::collections::HashMap;
 
@@ -232,9 +232,27 @@ fn parse_layout_from_tag(tag: &str) -> SlideLayout {
     }
 }
 
+/// Serialize a store to JSON that is safe inside `<script type="application/json">`.
+///
+/// `</` is escaped as `<\/` (still valid JSON) so content containing
+/// `</script>` cannot terminate the script element early.
+pub fn store_json<T: serde::Serialize>(store: &T, fallback: &str) -> String {
+    serde_json::to_string(store)
+        .unwrap_or_else(|_| fallback.to_string())
+        .replace("</", "<\\/")
+}
+
+/// Minimal HTML escaping for text inserted into markup.
+pub fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
 /// Serialize SlideshowStore to JSON for embedding in Vue SPA
 pub fn serialize_slideshow_store(store: &SlideshowStore) -> String {
-    serde_json::to_string(store).unwrap_or_else(|_| r#"{"title":"Error","slides":[]}"#.to_string())
+    store_json(store, r#"{"title":"Error","slides":[]}"#)
 }
 
 /// Render a slideshow using Vue SPA template with embedded store data
@@ -259,11 +277,20 @@ pub fn render_presenter_vue(item: &ContentItem) -> String {
     template.replace("{{STORE_DATA}}", &store_json)
 }
 
-/// Render blog index using Vue SPA template with embedded store data
-pub fn render_blog_index_vue(store: &BlogIndexStore) -> String {
-    let store_json =
-        serde_json::to_string(store).unwrap_or_else(|_| r#"{"title":"Error"}"#.to_string());
-    let html = BLOG_INDEX_TEMPLATE.replace("{{STORE_DATA}}", &store_json);
+/// Render the blog index (a site-level page) with embedded [`SiteStore`] data.
+///
+/// `{{ title }}` is filled with the page title, falling back to the site title.
+pub fn render_blog_index_vue(store: &SiteStore) -> String {
+    let title = store
+        .page
+        .as_ref()
+        .and_then(|p| p.summary.title())
+        .filter(|t| !t.is_empty())
+        .unwrap_or(&store.site.title);
+    let store_json = store_json(store, r#"{"site":{"title":"Error"}}"#);
+    let html = BLOG_INDEX_TEMPLATE
+        .replace("{{ title }}", &html_escape(title))
+        .replace("{{STORE_DATA}}", &store_json);
     let html = html.replace(
         "{{SEARCH_COMPONENT_SCRIPT}}",
         &format!("<script>\n{}</script>", SHARED_SEARCH_JS),
@@ -288,8 +315,7 @@ pub fn render_mdbook_vue(
         search_index: search_index_json.to_string(),
         languages: Vec::new(),
     };
-    let store_json =
-        serde_json::to_string(&store).unwrap_or_else(|_| r#"{"title":"Error"}"#.to_string());
+    let store_json = store_json(&store, r#"{"title":"Error"}"#);
     let html = MDBOOK_TEMPLATE.replace("{{STORE_DATA}}", &store_json);
     html.replace(
         "{{SEARCH_COMPONENT_SCRIPT}}",
