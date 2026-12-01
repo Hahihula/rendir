@@ -6,7 +6,7 @@ This example demonstrates Rendir's blog template functionality.
 
 ```
 content/
-├── landing.md                    # Blog landing page (homepage)
+├── index.md                      # Home page → index.html
 └── posts/
     ├── 2024-01-15-welcome.md     # First post
     ├── 2024-02-01-getting-started-rust.md
@@ -32,7 +32,7 @@ Rust provides this JSON to the Vue SPA via `<script id="store-data">`:
 {
   site: { title: "Rendir Blog", description: "...", base_url: "", author: "", language: "" },
   params: {},
-  page: { id: "landing", url: "landing.html", meta: { title: "..." }, html: "<h1>...</h1>", ... },
+  page: { id: "index", url: "index.html", meta: { title: "..." }, html: "<h1>...</h1>", ... },
   items: [
     {
       id: "posts/2024-01-15-welcome",
@@ -107,30 +107,37 @@ cargo run -p rendir -- convert \
 
 ## Vue SPA Features
 
-The landing page is a Vue.js SPA with:
+The home page (`index` layout) is a Vue.js SPA with:
 
-- **Search** - Filter posts by title
+- **Search** - Full-text search over all pages
 - **Tag filtering** - Click tags to filter posts
 - **Recent posts** - Sidebar listing of latest posts
 
-## Customizing Templates
+Post pages (`post` layout) are filled in at build time, so they read fine
+without JavaScript; Vue adds tags and previous/next links.
 
-### Creating Custom Blog Templates
+## Customizing the Theme
 
-Copy `rendir-core/src/templates/blog/` to your own folder:
+Copy `rendir-core/src/templates/blog/` to your own folder and build with
+`--template my-theme`:
 
 ```
-my-templates/blog/
-├── index.html      # Vue SPA for landing page
-└── post.html       # Vue SPA for individual posts
+my-theme/
+├── index.html      # layout "index" (home page)
+├── post.html       # layout "post" (default for other pages)
+└── assets/         # optional, copied to <output>/assets/
 ```
+
+Add more layouts (`page.html`, `project.html`, …) and pick them per page with
+`layout:` in frontmatter. See "Themes and Layouts" and "Build-Time
+Placeholders" in the main README.
 
 ### Required Data Embed
 
-Your template must include this to receive data from Rust:
+To use the page's data from Vue, embed the store:
 
 ```html
-<script id="store-data" type="application/json">{{STORE_DATA}}</script>
+<script id="store-data" type="application/json">[[ rendir.store ]]</script>
 ```
 
 ### Vue Store Access
@@ -140,10 +147,11 @@ const store = JSON.parse(
   document.getElementById('store-data').textContent
 );
 
-// Every item, with its full frontmatter in `meta`
+// The current page, and every other item with its full frontmatter in `meta`
+console.log(store.page.meta.title);
 store.items
   .filter(item => item.meta.date)
-  .forEach(item => console.log(item.meta.title, item.url, item.excerpt));
+  .forEach(item => console.log(item.meta.title, store.root + item.url, item.excerpt));
 ```
 
 ## WASM Compatibility

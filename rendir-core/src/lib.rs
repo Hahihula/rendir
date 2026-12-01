@@ -6,7 +6,9 @@ pub mod render;
 pub mod rss;
 pub mod search;
 pub mod site;
+pub mod template;
 pub mod text;
+pub mod theme;
 pub mod types;
 pub mod vue;
 
@@ -14,12 +16,13 @@ pub use components::{Component, ComponentRegistry};
 pub use i18n::I18nBuilder;
 pub use markdown::{parse_markdown, parse_markdown_with_path};
 pub use render::{
-    content_to_slideshow_store, get_builtin_template, render_blog_index_vue, render_html,
+    content_to_slideshow_store, get_builtin_template, render_html,
     render_mdbook_vue, render_presenter_vue, render_slideshow_vue, render_with_template,
     serialize_slideshow_store,
 };
 pub use search::{BuiltSearchIndex, DocMeta, SearchDocument, SearchIndex, SearchResult};
 pub use site::SiteConfig;
+pub use theme::Theme;
 pub use types::{
     ChapterNav, ChapterStore, ItemSummary, Language, MdBookStore, PageData, SiteMeta, SiteStore,
     Slide, SlideLayout, SlideshowStore, TagCount, Translation,

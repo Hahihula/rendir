@@ -163,6 +163,18 @@ pub struct SiteMeta {
     pub author: String,
     /// Default content language code, e.g. `en`.
     pub language: String,
+    /// Id (path without `.md`) of the page written to `index.html`.
+    /// Empty means [`SiteMeta::DEFAULT_HOME`].
+    pub home: String,
+}
+
+impl SiteMeta {
+    pub const DEFAULT_HOME: &'static str = "index";
+
+    /// Id of the home page (`home`, or `index` when unset).
+    pub fn home_id(&self) -> &str {
+        if self.home.is_empty() { Self::DEFAULT_HOME } else { &self.home }
+    }
 }
 
 /// Summary of one content item. Carries the item's full frontmatter in `meta`
@@ -253,13 +265,18 @@ pub struct SiteStore {
     pub site: SiteMeta,
     /// Free-form `[params]` from `rendir.toml`, passed through untouched.
     pub params: serde_json::Value,
-    /// The page being rendered (e.g. the landing page), if any.
+    /// The page being rendered, if any.
     pub page: Option<PageData>,
-    /// Every other content item, sorted by `id`.
+    /// Relative path from the page to the site (or language) root, e.g.
+    /// `../`. Prefix item `url`s with it to link from nested pages.
+    #[serde(default)]
+    pub root: String,
+    /// Every content item except `page`, sorted by `id`.
     pub items: Vec<ItemSummary>,
     /// Tag counts over `items`, most used first.
     pub tags: Vec<TagCount>,
-    /// JSON-serialized BuiltSearchIndex for client-side full-text search
+    /// JSON-serialized BuiltSearchIndex for client-side full-text search.
+    /// Only embedded into layouts that mention `search_index` (it is large).
     #[serde(default)]
     pub search_index: String,
     /// Available languages for i18n

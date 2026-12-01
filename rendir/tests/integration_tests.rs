@@ -188,9 +188,9 @@ fn test_i18n_build_with_fallback() {
     fs::create_dir_all(&en_dir).unwrap();
     fs::create_dir_all(&cs_dir).unwrap();
 
-    // English has landing.md and about.md
+    // English has index.md and about.md
     fs::write(
-        en_dir.join("landing.md"),
+        en_dir.join("index.md"),
         r#"---
 title: "Welcome"
 ---
@@ -208,9 +208,9 @@ title: "About Us"
     )
     .unwrap();
 
-    // Czech only has landing.md (about.md is missing - should fallback)
+    // Czech only has index.md (about.md is missing - should fallback)
     fs::write(
-        cs_dir.join("landing.md"),
+        cs_dir.join("index.md"),
         r#"---
 title: "Vítejte"
 ---
@@ -238,12 +238,12 @@ title: "Vítejte"
 
     // Check en/ directory exists
     assert!(output_dir.join("en").is_dir());
-    assert!(output_dir.join("en").join("landing.html").exists());
+    assert!(output_dir.join("en").join("index.html").exists());
     assert!(output_dir.join("en").join("about.html").exists());
 
     // Check cs/ directory exists
     assert!(output_dir.join("cs").is_dir());
-    assert!(output_dir.join("cs").join("landing.html").exists());
+    assert!(output_dir.join("cs").join("index.html").exists());
 
     // cs/about.html should exist (fallback from English)
     assert!(output_dir.join("cs").join("about.html").exists());
@@ -306,7 +306,7 @@ fn test_i18n_blog_landing_page() {
     fs::create_dir_all(&de_dir).unwrap();
 
     fs::write(
-        en_dir.join("landing.md"),
+        en_dir.join("index.md"),
         r#"---
 title: "My Blog"
 ---
@@ -315,7 +315,7 @@ title: "My Blog"
     )
     .unwrap();
     fs::write(
-        de_dir.join("landing.md"),
+        de_dir.join("index.md"),
         r#"---
 title: "Mein Blog"
 ---
@@ -336,18 +336,18 @@ title: "Mein Blog"
         .assert()
         .success();
 
-    // Should create en/landing.html
-    assert!(output_dir.join("en").join("landing.html").exists());
-    assert!(output_dir.join("de").join("landing.html").exists());
+    // Should create en/index.html
+    assert!(output_dir.join("en").join("index.html").exists());
+    assert!(output_dir.join("de").join("index.html").exists());
 
     // Check that hreflang tags are present
-    let en_landing = fs::read_to_string(output_dir.join("en").join("landing.html")).unwrap();
-    assert!(en_landing.contains("hreflang"));
+    let en_index = fs::read_to_string(output_dir.join("en").join("index.html")).unwrap();
+    assert!(en_index.contains("hreflang"));
 
     // Check German landing has German title
-    let de_landing = fs::read_to_string(output_dir.join("de").join("landing.html")).unwrap();
+    let de_index = fs::read_to_string(output_dir.join("de").join("index.html")).unwrap();
     // Title is rendered via Vue, so check for the title tag content
-    assert!(de_landing.contains("<title>Mein Blog</title>") || de_landing.contains("Mein Blog"));
+    assert!(de_index.contains("<title>Mein Blog</title>") || de_index.contains("Mein Blog"));
 }
 
 #[test]
@@ -820,7 +820,7 @@ fn test_blog_site_store_is_data_driven() {
     // book.toml must not override rendir.toml
     fs::write(content.join("book.toml"), "[book]\ntitle = \"Book\"\n").unwrap();
     fs::write(
-        content.join("landing.md"),
+        content.join("index.md"),
         "---\ntitle: Home\n---\nIntro <b>text</b> </script> end\n",
     )
     .unwrap();
@@ -845,7 +845,7 @@ fn test_blog_site_store_is_data_driven() {
         .assert()
         .success();
 
-    let landing = fs::read_to_string(output.join("landing.html")).unwrap();
+    let landing = fs::read_to_string(output.join("index.html")).unwrap();
     assert!(landing.contains("<title>Home</title>"), "page title fills <title>");
     let store = embedded_store(&landing);
 
@@ -871,4 +871,121 @@ fn test_blog_site_store_is_data_driven() {
     assert_eq!(thing["meta"]["weight"], 2, "frontmatter keeps its types");
     assert_eq!(thing["meta"]["type"], "project");
     assert_eq!(thing["excerpt"], "A thing.");
+}
+
+fn build_site(content: &std::path::Path, output: &std::path::Path, template: &std::path::Path) -> assert_cmd::assert::Assert {
+    Command::cargo_bin("rendir")
+        .unwrap()
+        .args(["build", "--input"])
+        .arg(content)
+        .arg("--output")
+        .arg(output)
+        .arg("--template")
+        .arg(template)
+        .assert()
+}
+
+#[test]
+fn test_custom_theme_layouts_home_and_assets() {
+    let temp_dir = TempDir::new().unwrap();
+    let content = temp_dir.path().join("content");
+    let theme = temp_dir.path().join("theme");
+    let output = temp_dir.path().join("output");
+    fs::create_dir_all(content.join("posts")).unwrap();
+    fs::create_dir_all(theme.join("assets/css")).unwrap();
+
+    fs::write(
+        content.join("rendir.toml"),
+        "[site]\ntitle = \"T & Co\"\nhome = \"landing\"\n\n[build]\ndefault_layout = \"article\"\n\n[params]\nos = \"Espressif\"\n",
+    )
+    .unwrap();
+    fs::write(content.join("landing.md"), "---\ntitle: Home\n---\nWelcome\n").unwrap();
+    fs::write(content.join("about.md"), "---\ntitle: About\nlayout: page\n---\nMe\n").unwrap();
+    fs::write(content.join("posts/a.md"), "---\ntitle: <A>\ndate: 2026-01-01\n---\nBody of a\n").unwrap();
+
+    fs::write(
+        theme.join("index.html"),
+        "<title>[[ site.title ]]</title>home:[[ page.meta.title ]] os:[[ params.os ]] css:[[ assets ]]css/site.css\n<script id=\"store-data\" type=\"application/json\">[[ rendir.store ]]</script>",
+    )
+    .unwrap();
+    fs::write(
+        theme.join("article.html"),
+        "<h1>[[ page.meta.title ]]</h1>[[ page.html | raw ]]<a href=\"[[ root ]]index.html\">home</a> css:[[ assets ]]css/site.css [[ page.nope ]]\n<script id=\"store-data\" type=\"application/json\">[[ rendir.store ]]</script>",
+    )
+    .unwrap();
+    fs::write(theme.join("page.html"), "page:[[ page.meta.title ]] js: a[[0]]").unwrap();
+    fs::write(theme.join("assets/css/site.css"), "body{}").unwrap();
+
+    let assert = build_site(&content, &output, &theme).success();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
+    assert!(stderr.contains("[[ page.nope ]] is not defined"), "warns about unknown paths: {stderr}");
+
+    // Home page (`[site] home`) goes to index.html, nothing at landing.html.
+    let home = fs::read_to_string(output.join("index.html")).unwrap();
+    assert!(!output.join("landing.html").exists());
+    assert!(home.contains("<title>T &amp; Co</title>"), "{home}");
+    assert!(home.contains("home:Home os:Espressif css:assets/css/site.css"), "{home}");
+    let store = embedded_store(&home);
+    assert_eq!(store["page"]["id"], "landing");
+    assert_eq!(store["page"]["url"], "index.html");
+    assert_eq!(store["root"], "");
+    assert_eq!(store["search_index"], "", "index only embedded where the layout mentions it");
+
+    // Default layout from [build], nested page gets relative root/assets.
+    let post = fs::read_to_string(output.join("posts/a.html")).unwrap();
+    assert!(post.contains("<h1>&lt;A&gt;</h1><p>Body of a</p>"), "{post}");
+    assert!(post.contains("href=\"../index.html\""), "{post}");
+    assert!(post.contains("css:../assets/css/site.css"), "{post}");
+    let post_store = embedded_store(&post);
+    assert_eq!(post_store["page"]["id"], "posts/a");
+    assert_eq!(post_store["root"], "../");
+    let ids: Vec<_> = post_store["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["about", "landing"], "every item except the page itself");
+    let landing = post_store["items"].as_array().unwrap().iter().find(|i| i["id"] == "landing").unwrap();
+    assert_eq!(landing["url"], "index.html", "links to the home page point at index.html");
+
+    // `layout:` in frontmatter wins; non-placeholder `[[` survives.
+    let about = fs::read_to_string(output.join("about.html")).unwrap();
+    assert_eq!(about, "page:About js: a[[0]]");
+
+    // Theme assets copied.
+    assert_eq!(fs::read_to_string(output.join("assets/css/site.css")).unwrap(), "body{}");
+}
+
+#[test]
+fn test_missing_layout_fails_the_build() {
+    let temp_dir = TempDir::new().unwrap();
+    let content = temp_dir.path().join("content");
+    let theme = temp_dir.path().join("theme");
+    fs::create_dir_all(&content).unwrap();
+    fs::create_dir_all(&theme).unwrap();
+    fs::write(content.join("index.md"), "---\ntitle: Home\n---\nx\n").unwrap();
+    fs::write(content.join("about.md"), "---\nlayout: gallery\n---\nx\n").unwrap();
+    fs::write(theme.join("index.html"), "[[ page.html | raw ]]").unwrap();
+
+    let assert = build_site(&content, &temp_dir.path().join("out"), &theme).failure();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
+    assert!(stderr.contains("layout 'gallery' not found"), "{stderr}");
+    assert!(stderr.contains("available: index"), "{stderr}");
+}
+
+#[test]
+fn test_search_index_embedded_only_where_used() {
+    let temp_dir = TempDir::new().unwrap();
+    let content = temp_dir.path().join("content");
+    let theme = temp_dir.path().join("theme");
+    let output = temp_dir.path().join("out");
+    fs::create_dir_all(&content).unwrap();
+    fs::create_dir_all(&theme).unwrap();
+    fs::write(content.join("index.md"), "Home\n").unwrap();
+    fs::write(content.join("other.md"), "Other\n").unwrap();
+    let store_tag = "<script id=\"store-data\" type=\"application/json\">[[ rendir.store ]]</script>";
+    fs::write(theme.join("index.html"), format!("{store_tag}<script>/* uses store.search_index */</script>")).unwrap();
+    fs::write(theme.join("post.html"), store_tag).unwrap();
+
+    build_site(&content, &output, &theme).success();
+    let home = embedded_store(&fs::read_to_string(output.join("index.html")).unwrap());
+    let other = embedded_store(&fs::read_to_string(output.join("other.html")).unwrap());
+    assert_ne!(home["search_index"], "");
+    assert_eq!(other["search_index"], "");
 }

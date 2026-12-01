@@ -1,5 +1,5 @@
 use crate::types::{
-    ChapterStore, ContentItem, MdBookStore, SiteStore, Slide, SlideLayout, SlideshowStore,
+    ChapterStore, ContentItem, MdBookStore, Slide, SlideLayout, SlideshowStore,
 };
 use std::collections::HashMap;
 
@@ -275,30 +275,6 @@ pub fn render_presenter_vue(item: &ContentItem) -> String {
 
     let template = PRESENTER_TEMPLATE;
     template.replace("{{STORE_DATA}}", &store_json)
-}
-
-/// Render the blog index (a site-level page) with embedded [`SiteStore`] data.
-///
-/// `{{ title }}` is filled with the page title, falling back to the site title.
-pub fn render_blog_index_vue(store: &SiteStore) -> String {
-    let title = store
-        .page
-        .as_ref()
-        .and_then(|p| p.summary.title())
-        .filter(|t| !t.is_empty())
-        .unwrap_or(&store.site.title);
-    let store_json = store_json(store, r#"{"site":{"title":"Error"}}"#);
-    let html = BLOG_INDEX_TEMPLATE
-        .replace("{{ title }}", &html_escape(title))
-        .replace("{{STORE_DATA}}", &store_json);
-    let html = html.replace(
-        "{{SEARCH_COMPONENT_SCRIPT}}",
-        &format!("<script>\n{}</script>", SHARED_SEARCH_JS),
-    );
-    html.replace(
-        "{{LANGUAGE_SELECTOR_SCRIPT}}",
-        &format!("<script>\n{}</script>", SHARED_LANGUAGE_SELECTOR_JS),
-    )
 }
 
 /// Render mdbook chapter using Vue SPA template with embedded store data
