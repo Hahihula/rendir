@@ -7,21 +7,21 @@ This example demonstrates Rendir internationalization (i18n) capabilities.
 ```
 content/
 ├── en/          # English (default/fallback language)
-│   ├── landing.md
+│   ├── index.md
 │   ├── about.md
 │   └── posts/
 │       └── getting-started.md
 ├── de/          # German (fully translated)
-│   ├── landing.md
+│   ├── index.md
 │   ├── about.md
 │   └── posts/
 │       └── getting-started.md
 ├── cs/          # Czech (partial - no about.md, different posts)
-│   ├── landing.md
+│   ├── index.md
 │   └── posts/
 │       └── rust-history.md  (different post, not translated from English)
 └── zh/          # Chinese (minimal - no posts directory)
-    ├── landing.md
+    ├── index.md
     └── about.md
 ```
 
@@ -56,22 +56,22 @@ cargo run -p rendir -- dev \
 ```
 /tmp/i18n/
 ├── en/
-│   ├── landing.html
+│   ├── index.html
 │   ├── about.html
 │   └── posts/
 │       └── getting-started.html
 ├── de/
-│   ├── landing.html
+│   ├── index.html
 │   ├── about.html
 │   └── posts/
 │       └── getting-started.html
 ├── cs/
-│   ├── landing.html       (own content)
+│   ├── index.html       (own content)
 │   ├── about.html         (fallback from en/)
 │   └── posts/
 │       └── rust-history.html (own content, unique to Czech)
 └── zh/
-    ├── landing.html       (own content)
+    ├── index.html       (own content)
     ├── about.html         (own content)
     └── posts/
         └── getting-started.html  (fallback from en/)

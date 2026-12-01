@@ -4,7 +4,10 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="generator" content="rendir">
-    <title>{{ title }}</title>
+    <title>[[ page.meta.title ?? page.id ]] · [[ site.title ]]</title>
+    <meta name="description" content="[[ page.excerpt ]]">
+    [[ rendir.hreflang ]]
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
@@ -164,31 +167,34 @@
     </style>
 </head>
 <body>
+    <script id="store-data" type="application/json">[[ rendir.store ]]</script>
+
     <div class="container">
         <article>
+            <!-- Filled at build time so the post reads fine without JS. -->
             <header class="post-header">
-                <h1>{{ title }}</h1>
+                <h1>[[ page.meta.title ?? page.id ]]</h1>
                 <div class="post-meta">
-                    {{ author }}
-                    {{ date }}
-                    {{ category }}
+                    <span class="author">[[ page.meta.author ]]</span>
+                    <span>[[ page.meta.date ]]</span>
                 </div>
-                <div class="post-tags">
-                    {{ tags }}
+                <div class="post-tags" id="post-tags">
+                    <span v-for="tag in tags" :key="tag" class="tag">{{ tag }}</span>
                 </div>
             </header>
 
             <div class="post-content">
-                {{ content }}
+                [[ page.html | raw ]]
             </div>
 
-            <footer class="post-footer">
+            <footer class="post-footer" id="post-footer">
+                <!-- Prev/next among dated items, computed client-side from the store. -->
                 <div class="prev-next">
-                    {{ prev_post }}
-                    {{ next_post }}
+                    <a v-if="prev" :href="linkTo(prev)">&larr; {{ titleOf(prev) }}</a>
+                    <a v-if="next" :href="linkTo(next)">{{ titleOf(next) }} &rarr;</a>
                 </div>
                 <div class="back-link">
-                    <a href="/">&larr; Back to Blog</a>
+                    <a href="[[ root ]]index.html">&larr; Back to [[ site.title ?? site.home ]]</a>
                 </div>
             </footer>
         </article>
@@ -197,5 +203,29 @@
             Powered by <a href="https://gitlab.com/hahihula/rendir" target="_blank" rel="noopener">rendir</a>
         </footer>
     </div>
+
+    <script>
+        const store = JSON.parse(document.getElementById('store-data').textContent);
+        const page = store.page;
+        const titleOf = item => (item.meta && item.meta.title) || item.id;
+        const linkTo = item => (store.root || '') + item.url;
+
+        // Same notion of "post" as the index layout: items with a date.
+        const posts = [page, ...(store.items || [])]
+            .filter(i => i.meta && i.meta.date)
+            .sort((a, b) => String(b.meta.date).localeCompare(String(a.meta.date)));
+        const at = posts.findIndex(p => p.id === page.id);
+
+        Vue.createApp({ setup: () => ({ tags: page.tags }) }).mount('#post-tags');
+        Vue.createApp({
+            setup: () => ({
+                // Newer post is "next", older is "prev".
+                prev: at >= 0 ? posts[at + 1] : null,
+                next: at > 0 ? posts[at - 1] : null,
+                titleOf,
+                linkTo,
+            }),
+        }).mount('#post-footer');
+    </script>
 </body>
 </html>

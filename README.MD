@@ -213,9 +213,8 @@ tags: [rust, static-site, markdown]
 ```
 
 Frontmatter values keep their YAML types (strings, numbers, booleans, lists,
-nested maps) and are available to Vue templates as `meta`. Simple
-`{{ key }}` placeholders in string templates see a flattened view (lists joined
-with `,`; nested maps omitted).
+nested maps) and are available to templates as `page.meta` / `item.meta`.
+`layout:` picks the theme layout (see below); every other key is yours.
 
 ### Site Configuration
 
@@ -228,22 +227,75 @@ description = "What it is about"
 base_url = "https://example.gitlab.io/"
 author = "me"
 language = "en"
+home = "index"            # id of the page written to index.html (default: index)
+
+[build]
+default_layout = "post"   # layout for pages without `layout:` (default: post)
 
 [params]   # free-form; passed to templates untouched as `params`
 links = [{ label = "GitHub", url = "https://github.com/me" }]
 ```
 
-Unknown keys in `[site]` are an error (to catch typos) — anything custom
-belongs in `[params]`. A broken `rendir.toml` fails the build. Without a
-`rendir.toml`, the title, description, authors and language are read from an
-mdbook `book.toml` if there is one.
+Unknown keys in `[site]` and `[build]` are an error (to catch typos) —
+anything custom belongs in `[params]`. A broken `rendir.toml` fails the build.
+Without a `rendir.toml`, the title, description, authors and language are read
+from an mdbook `book.toml` if there is one.
+
+### Themes and Layouts
+
+`--template blog` uses the built-in blog theme; `--template path/to/theme`
+uses your own. A theme is a folder of layouts:
+
+```
+my-theme/
+├── index.html     # layout "index" — the home page's default
+├── post.html      # layout "post"  — default for every other page
+├── page.html      # any other name, chosen per page with `layout: page`
+└── assets/        # copied as-is to <output>/assets/
+```
+
+(A single `.html` file also works: every layout is that file.)
+
+Which layout renders a page is data, not folder structure:
+
+1. the page's frontmatter `layout:`, else
+2. `index` for the home page (`[site] home`, default `index.md`), else
+3. `[build] default_layout` (default `post`).
+
+A missing layout fails the build with the list of available ones. The home
+page is written straight to `index.html` (no redirect page); every other page
+mirrors its source path (`posts/hello.md` → `posts/hello.html`).
+
+### Build-Time Placeholders `[[ … ]]`
+
+Pages are mostly rendered by Vue (`{{ }}` stays Vue's). Where that is
+impractical — `<title>`, meta tags, the post body for readers without JS —
+rendir fills `[[ … ]]` at build time, from the same data as the page's store:
+
+| Placeholder | Inserts |
+|-------------|---------|
+| `[[ page.meta.title ]]` | a value by dotted path, HTML-escaped |
+| `[[ page.html \| raw ]]` | as-is, unescaped |
+| `[[ page.meta.title ?? site.title ]]` | the first non-empty alternative |
+| `[[ rendir.store ]]` | the page's store JSON (everything under `rendir.` is inserted as-is) |
+| `[[ rendir.search_js ]]`, `[[ rendir.language_selector_js ]]` | shared client scripts |
+| `[[ rendir.hreflang ]]` | `<link rel="alternate" hreflang>` tags (i18n builds) |
+| `[[ root ]]` | relative path to the site root, e.g. `../` |
+| `[[ assets ]]` | relative path to `assets/`, e.g. `../assets/` |
+
+Available roots: `site`, `params`, `page` (with `meta`, `html`, `tags`,
+`excerpt`, …), `root`, `assets`, `rendir`. Lists render comma-separated;
+objects render empty. Unknown paths render empty and print a warning (except
+`page.meta.*`: frontmatter is free-form, so an absent key is normal).
+Anything that isn't a valid path (e.g. `a[[0]]` in JavaScript) is left alone,
+and substitution is a single pass.
 
 ### Vue Store Data
 
 Each template receives its data via an embedded JSON script tag:
 
 ```html
-<script id="store-data" type="application/json">{{STORE_DATA}}</script>
+<script id="store-data" type="application/json">[[ rendir.store ]]</script>
 ```
 
 Vue parses this and uses it as reactive store data.
@@ -261,7 +313,7 @@ Vue parses this and uses it as reactive store data.
 }
 ```
 
-#### SiteStore (blog landing page)
+#### SiteStore (every page of a site theme)
 
 Rendir is data driven: it does not decide what a "post", "project" or "page"
 is. Every markdown file becomes an item carrying its **full frontmatter,
@@ -270,13 +322,14 @@ typed, exactly as written** in `meta`, and the template decides what to show
 
 ```javascript
 {
-  site: { title, description, base_url, author, language },  // [site] from rendir.toml
+  site: { title, description, base_url, author, language, home },  // [site] from rendir.toml
   params: { ... },          // [params] from rendir.toml, untouched
-  page: {                   // the page being rendered (landing.md), if present
+  page: {                   // the page being rendered
     id, url, meta, tags, excerpt, words,
     html: "<p>...</p>"      // its rendered body
   },
-  items: [                  // every other item, sorted by id
+  root: "../",              // from this page to the site root; links are root + item.url
+  items: [                  // every item except `page`, sorted by id
     {
       id: "posts/hello",            // path without .md
       url: "posts/hello.html",
@@ -286,8 +339,9 @@ typed, exactly as written** in `meta`, and the template decides what to show
       words: 312
     }
   ],
-  tags: [{ name: "rust", count: 3 }],   // over items, most used first
-  search_index: "{...}",    // JSON-serialized search index (doc ids = item ids)
+  tags: [{ name: "rust", count: 3 }],   // over all items, most used first
+  search_index: "{...}",    // search index (doc ids = item ids); only embedded
+                            // into layouts that mention `search_index`
   languages: [              // Available languages for i18n
     { code: "en", name: "English", is_default: true },
     { code: "de", name: "Deutsch", is_default: false }
@@ -338,21 +392,21 @@ Rendir supports multi-language sites with automatic language detection and fallb
 ```
 content/
 ├── en/
-│   ├── landing.md
+│   ├── index.md
 │   ├── about.md
 │   └── posts/
 │       └── getting-started.md
 ├── de/
-│   ├── landing.md
+│   ├── index.md
 │   ├── about.md
 │   └── posts/
 │       └── getting-started.md
 ├── cs/                     # Czech - about.md missing, falls back to en/
-│   ├── landing.md
+│   ├── index.md
 │   └── posts/
 │       └── rust-history.md
 └── zh/                     # Chinese - posts/ missing entirely, falls back to en/
-    ├── landing.md
+    ├── index.md
     └── about.md
 ```
 
@@ -373,7 +427,7 @@ This generates:
 output/
 ├── index.html              # Language selector page
 ├── en/
-│   ├── landing.html
+│   ├── index.html
 │   ├── about.html
 │   └── posts/
 ├── de/

@@ -6,11 +6,12 @@ use rendir_core::{
     get_builtin_template,
     i18n::I18nBuilder,
     mdbook::{BookToml, Chapter, Summary},
-    parse_markdown_with_path, render_blog_index_vue, render_html, render_mdbook_vue,
+    parse_markdown_with_path, render_html, render_mdbook_vue,
     render_slideshow_vue, render_with_template,
     rss::{RssFeed, RssItem, parse_date_to_rfc2822, strip_html},
     search::{SearchDocument, SearchIndex},
     site::SiteConfig,
+    theme::{HOME_LAYOUT, PageEnv, Theme, relative_root, render_page as render_theme_page},
     types::{
         ChapterNav, ChapterStore, ContentItem, ItemSummary, Language, PageData, SiteStore,
         aggregate_tags,
@@ -133,17 +134,6 @@ impl TemplateSource {
             _ => None,
         }
     }
-}
-
-/// Read a custom template: the file itself, or `index.html` inside a directory.
-fn read_custom_template(path: &Path) -> Result<String> {
-    let file = if path.is_dir() {
-        path.join("index.html")
-    } else {
-        path.to_path_buf()
-    };
-    fs::read_to_string(&file)
-        .map_err(|e| anyhow!("failed to read custom template {}: {e}", file.display()))
 }
 
 // ---------------------------------------------------------------------------
@@ -472,52 +462,140 @@ fn render_prev_next(chapters: &[Chapter], current: &Path) -> (String, String) {
 // Site store (shared by the single-language and i18n builds)
 // ---------------------------------------------------------------------------
 
-/// The page rendered with the whole site store (the blog landing page).
-const LANDING_ID: &str = "landing";
-
-fn item_summary(item: &SiteItem) -> ItemSummary {
+/// Output path of an item relative to its (language) root: the home page is
+/// written to `index.html`, every other page mirrors its source path.
+fn item_rel_out(item: &SiteItem, home_id: &str) -> PathBuf {
     let id = item.rel_path_str();
-    let url = format!("{}.html", id.replace("src/", ""));
-    ItemSummary {
-        is_fallback: item.is_fallback,
-        ..ItemSummary::new(id, url, item.meta.clone(), &item.text)
+    if id == home_id {
+        PathBuf::from("index.html")
+    } else {
+        PathBuf::from(format!("{}.html", id.replace("src/", "")))
     }
 }
 
-/// Build the data store for site-level pages.
-///
-/// No item is singled out by folder: every item except the page itself goes
-/// into `items` with its full frontmatter, and templates decide what to show.
-fn build_site_store(
-    items: &[SiteItem],
-    config: &SiteConfig,
+fn item_summary(item: &SiteItem, home_id: &str) -> ItemSummary {
+    let url = item_rel_out(item, home_id).to_string_lossy().replace('\\', "/");
+    ItemSummary {
+        is_fallback: item.is_fallback,
+        ..ItemSummary::new(item.rel_path_str(), url, item.meta.clone(), &item.text)
+    }
+}
+
+/// Everything a site theme needs to render one (language) site.
+struct SiteBuild<'a> {
+    theme: &'a Theme,
+    config: &'a SiteConfig,
+    items: &'a [SiteItem],
     search_index: String,
     languages: Vec<Language>,
-) -> SiteStore {
-    let page = items
-        .iter()
-        .find(|i| i.rel_path_str() == LANDING_ID)
-        .map(|i| PageData {
-            summary: item_summary(i),
-            html: i.rendered.clone(),
-        });
+    hreflang: String,
+    /// Directory the pages are written to (`output` or `output/<lang>`).
+    out_dir: &'a Path,
+    /// How many levels `out_dir` is below the output root (for `assets/`).
+    out_depth: usize,
+}
 
-    let mut summaries: Vec<ItemSummary> = items
-        .iter()
-        .filter(|i| i.rel_path_str() != LANDING_ID)
-        .map(item_summary)
-        .collect();
-    summaries.sort_by(|a, b| a.id.cmp(&b.id));
-
-    SiteStore {
-        site: config.site.clone(),
-        params: config.params.clone(),
-        page,
-        tags: aggregate_tags(&summaries),
-        items: summaries,
-        search_index,
-        languages,
+/// Render every item through the theme.
+///
+/// Each page gets a [`SiteStore`] with itself as `page` and every other item
+/// in `items` — no item is singled out by folder; the page's `layout:` (or
+/// `index` for the home page, else `[build] default_layout`) picks the
+/// template.
+fn render_site(b: &SiteBuild) -> Result<()> {
+    let home = b.config.site.home_id();
+    if !b.items.iter().any(|i| i.rel_path_str() == home) {
+        eprintln!(
+            "Warning: no home page '{home}' ({home}.md) in {}; index.html not written. \
+             Add it or set `[site] home` in rendir.toml.",
+            b.out_dir.display()
+        );
     }
+
+    let mut all: Vec<ItemSummary> = b.items.iter().map(|i| item_summary(i, home)).collect();
+    all.sort_by(|a, b| a.id.cmp(&b.id));
+    let tags = aggregate_tags(&all);
+
+    for item in b.items {
+        let id = item.rel_path_str();
+        let rel_out = item_rel_out(item, home);
+        let layout = match item.meta.get("layout").and_then(|l| l.as_str()) {
+            Some(l) => l.to_string(),
+            None if id == home => HOME_LAYOUT.to_string(),
+            None => b.config.build.default_layout().to_string(),
+        };
+        let template = b.theme.layout(&layout).map_err(|e| anyhow!("{id}: {e}"))?;
+
+        let root = relative_root(&rel_out);
+        let assets = format!("{root}{}assets/", "../".repeat(b.out_depth));
+        let store = SiteStore {
+            site: b.config.site.clone(),
+            params: b.config.params.clone(),
+            page: Some(PageData {
+                summary: item_summary(item, home),
+                html: item.rendered.clone(),
+            }),
+            root: root.clone(),
+            items: all.iter().filter(|s| s.id != id).cloned().collect(),
+            tags: tags.clone(),
+            // The index is large: only embed it where the layout uses it.
+            search_index: if template.contains("search_index") {
+                b.search_index.clone()
+            } else {
+                String::new()
+            },
+            languages: b.languages.clone(),
+        };
+
+        let env = PageEnv { root: &root, assets: &assets, hreflang: &b.hreflang };
+        let rendered = render_theme_page(template, &store, &env);
+        // Frontmatter is free-form: an absent `page.meta.*` key is normal.
+        // Anything else that doesn't resolve is likely a typo.
+        for missing in &rendered.missing {
+            if missing.split(" ?? ").any(|p| p.starts_with("page.meta.")) {
+                continue;
+            }
+            eprintln!("Warning: {id}: [[ {missing} ]] is not defined (layout '{layout}')");
+        }
+
+        let out_path = b.out_dir.join(&rel_out);
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        warn_if_small(&out_path, &rendered.html);
+        fs::write(&out_path, &rendered.html)?;
+        println!("Generated: {}", out_path.display());
+    }
+    Ok(())
+}
+
+/// Copy a theme's `assets/` folder to `<output>/assets/`.
+fn copy_theme_assets(theme: &Theme, output: &Path) -> Result<()> {
+    let Some(src) = &theme.assets_dir else {
+        return Ok(());
+    };
+    let dest_root = output.join("assets");
+    for entry in WalkDir::new(src) {
+        let entry = entry?;
+        let rel = entry.path().strip_prefix(src).unwrap_or(entry.path());
+        let dest = dest_root.join(rel);
+        if entry.file_type().is_dir() {
+            fs::create_dir_all(&dest)?;
+        } else {
+            fs::copy(entry.path(), &dest)?;
+        }
+    }
+    println!("Copied theme assets to {}", dest_root.display());
+    Ok(())
+}
+
+/// The theme for site-level templates (`blog` or a custom path), if the
+/// template source is one.
+fn site_theme(source: Option<&TemplateSource>) -> Result<Option<Theme>> {
+    Ok(match source {
+        Some(TemplateSource::Builtin { name }) if is_blog_name(name) => Some(Theme::builtin_blog()),
+        Some(TemplateSource::Custom { path }) => Some(Theme::from_path(path).map_err(|e| anyhow!(e))?),
+        _ => None,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -529,7 +607,6 @@ struct BuildContext<'a> {
     book_title: String,
     nav_tree: String,
     search_index: String,
-    landing_store: SiteStore,
     chapter_stores: Vec<ChapterStore>,
     summary: Option<&'a Summary>,
 }
@@ -594,18 +671,36 @@ fn run_build(input: &Path, output: &Path, template: &Option<PathBuf>) -> Result<
 
     let search_index = build_search_index(&search_docs);
 
+    // Site themes (built-in `blog` or a custom theme): layouts + site store.
+    if let Some(theme) = site_theme(source.as_ref())? {
+        render_site(&SiteBuild {
+            theme: &theme,
+            config: &config,
+            items: &all_items,
+            search_index,
+            languages: languages.clone(),
+            hreflang: String::new(),
+            out_dir: output,
+            out_depth: 0,
+        })?;
+        for item in &all_items {
+            copy_item_assets(item, &src_dir)?;
+        }
+        copy_theme_assets(&theme, output)?;
+        write_rss_feed(output, &all_items, &book_title, &config.site.description)?;
+        println!("Build completed successfully.");
+        return Ok(());
+    }
+
     let chapter_stores = summary
         .as_ref()
         .map(|s| build_all_chapter_stores(&s.chapters, &all_items, &plain_text_map))
         .unwrap_or_default();
 
-    let landing_store = build_site_store(&all_items, &config, search_index.clone(), languages.clone());
-
     let ctx = BuildContext {
         book_title: book_title.clone(),
         nav_tree: summary.as_ref().map(|s| render_nav_tree(&s.chapters)).unwrap_or_default(),
         search_index,
-        landing_store,
         chapter_stores,
         summary: summary.as_ref(),
     };
@@ -626,21 +721,19 @@ fn run_build(input: &Path, output: &Path, template: &Option<PathBuf>) -> Result<
         println!("Generated: {}", item.output_path.display());
     }
 
-    write_root_index(output, source.as_ref(), summary.as_ref(), &book_title)?;
+    write_root_index(output, summary.as_ref(), &book_title)?;
     write_rss_feed(output, &all_items, &book_title, &config.site.description)?;
 
     println!("Build completed successfully.");
     Ok(())
 }
 
-/// Render a single page using a resolved template source.
+/// Render a single page with a non-site built-in template (mdbook, slideshow).
 fn render_page(source: &TemplateSource, item: &SiteItem, ctx: &BuildContext) -> Result<String> {
     match source {
         TemplateSource::Builtin { name } => Ok(render_builtin_page(name, item, ctx)),
-        TemplateSource::Custom { path } => {
-            let content = read_custom_template(path)?;
-            Ok(render_with_template(&item.content_item(), "custom", &content))
-        }
+        // Custom paths are site themes, handled by `render_site`.
+        TemplateSource::Custom { .. } => unreachable!("custom themes render via render_site"),
         TemplateSource::Registry { .. } => {
             unimplemented!("template registry lookup is not implemented yet")
         }
@@ -650,34 +743,20 @@ fn render_page(source: &TemplateSource, item: &SiteItem, ctx: &BuildContext) -> 
 fn render_builtin_page(name: &str, item: &SiteItem, ctx: &BuildContext) -> String {
     let rel = item.rel_path_str();
 
-    if rel == "landing" {
-        return render_blog_index_vue(&ctx.landing_store);
-    }
     if name == "mdbook" {
         return render_mdbook_page(&rel, item, ctx);
     }
 
-    let is_post = rel.contains("posts/");
-    let sub = if is_post { "blog/post" } else { name };
-
-    let Some(template) = get_builtin_template(sub) else {
+    let Some(template) = get_builtin_template(name) else {
         return render_html(&item.content_item());
     };
 
-    let metadata = if is_post {
-        let mut m = item.metadata.clone();
-        m.insert("content".to_string(), item.rendered.clone());
-        m
-    } else {
-        build_chapter_metadata(item, ctx, &rel)
-    };
-
     let content_item = ContentItem {
-        metadata,
+        metadata: build_chapter_metadata(item, ctx, &rel),
         rendered_content: Some(item.rendered.clone()),
         ..Default::default()
     };
-    render_with_template(&content_item, sub, template)
+    render_with_template(&content_item, name, template)
 }
 
 fn render_mdbook_page(rel: &str, item: &SiteItem, ctx: &BuildContext) -> String {
@@ -848,14 +927,9 @@ fn is_blog_name(name: &str) -> bool {
     name == "blog" || name == "blog/index"
 }
 
-/// Root `index.html` for a single-language build: redirect to the first chapter
-/// (mdbook) or to the blog landing page.
-fn write_root_index(
-    output: &Path,
-    source: Option<&TemplateSource>,
-    summary: Option<&Summary>,
-    book_title: &str,
-) -> Result<()> {
+/// Root `index.html` for an mdbook build: redirect to the first chapter.
+/// (Site themes write the home page to `index.html` directly.)
+fn write_root_index(output: &Path, summary: Option<&Summary>, book_title: &str) -> Result<()> {
     let index = output.join("index.html");
 
     if let Some(summary) = summary {
@@ -865,9 +939,6 @@ fn write_root_index(
             .map(|c| chapter_slug(&c.path))
             .unwrap_or_else(|| "intro".to_string());
         write_redirect_index(&index, "en", book_title, &format!("{first}.html"), &first)?;
-        println!("Generated: {}/index.html", output.display());
-    } else if source.and_then(TemplateSource::builtin_name).is_some_and(is_blog_name) {
-        write_redirect_index(&index, "en", "Blog", "landing.html", "blog")?;
         println!("Generated: {}/index.html", output.display());
     }
 
@@ -901,6 +972,7 @@ fn run_build_i18n(
     let book_title = config.title_or("Site");
 
     let hreflang_tags = generate_hreflang_tags(languages);
+    let theme = site_theme(source)?;
 
     for lang in languages {
         let lang_output = output.join(&lang.code);
@@ -931,26 +1003,38 @@ fn run_build_i18n(
             &mut all_items,
         )?;
 
-        let landing_store = build_site_store(
-            &all_items,
-            &config,
-            build_search_index(&search_docs),
-            languages.to_vec(),
-        );
+        if let Some(theme) = &theme {
+            render_site(&SiteBuild {
+                theme,
+                config: &config,
+                items: &all_items,
+                search_index: build_search_index(&search_docs),
+                languages: languages.to_vec(),
+                hreflang: hreflang_tags.clone(),
+                out_dir: &lang_output,
+                out_depth: 1,
+            })?;
+            continue;
+        }
 
         for item in &all_items {
             if let Some(parent) = item.output_path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let html = render_i18n_page(item, lang, is_slideshow, &landing_store, &hreflang_tags, &i18n);
+            let html = render_i18n_page(item, lang, is_slideshow, &hreflang_tags, &i18n);
             warn_if_small(&item.output_path, &html);
             fs::write(&item.output_path, &html)?;
             println!("Generated: {}", item.output_path.display());
         }
 
-        write_lang_index(&lang_output, lang, &book_title, is_slideshow, &all_items)?;
+        if is_slideshow {
+            write_slideshow_lang_index(&lang_output, lang, &book_title, &all_items)?;
+        }
     }
 
+    if let Some(theme) = &theme {
+        copy_theme_assets(theme, output)?;
+    }
     write_language_selector(output, &book_title, languages, is_slideshow)?;
     println!("i18n Build completed successfully.");
     Ok(())
@@ -1003,76 +1087,38 @@ fn merge_fallback_items(
     Ok(())
 }
 
+/// Render a page of a non-theme i18n build (slideshow, or no template).
 fn render_i18n_page(
     item: &SiteItem,
     lang: &Language,
     is_slideshow: bool,
-    landing_store: &SiteStore,
     hreflang_tags: &str,
     i18n: &I18nBuilder,
 ) -> String {
     let rel = item.rel_path_str();
-    let translations = i18n.get_translations(&rel);
-
-    // Slideshow presentation and the blog landing page render whole-store and
-    // splice in their hreflang tags.
     if is_slideshow && rel == "presentation" {
         let content_item = ContentItem {
             metadata: item.metadata.clone(),
             rendered_content: Some(item.rendered.clone()),
             language: Some(lang.code.clone()),
-            translations,
+            translations: i18n.get_translations(&rel),
             is_fallback: item.is_fallback,
             ..Default::default()
         };
         return render_slideshow_vue(&content_item).replace("{{HREFLANG_TAGS}}", hreflang_tags);
     }
-    if rel == "landing" {
-        return render_blog_index_vue(landing_store).replace("{{HREFLANG_TAGS}}", hreflang_tags);
-    }
-
-    // Posts and other pages render through the blog templates.
-    let is_post = rel.contains("posts/");
-    let mut metadata = item.metadata.clone();
-    metadata.insert(
-        "translations".to_string(),
-        serde_json::to_string(&translations).unwrap_or_default(),
-    );
-    if is_post {
-        metadata.insert("content".to_string(), item.rendered.clone());
-    }
-
-    let template = if is_post { "blog/post" } else { "blog/index" };
-    let content_item = ContentItem {
-        metadata,
-        rendered_content: Some(item.rendered.clone()),
-        language: Some(lang.code.clone()),
-        translations,
-        is_fallback: item.is_fallback,
-        ..Default::default()
-    };
-    render_with_template(&content_item, template, get_builtin_template(template).unwrap_or_default())
+    render_html(&item.content_item())
 }
 
-/// Per-language `index.html` redirect into that language's entry page.
-fn write_lang_index(
+/// Per-language `index.html` redirect to the slideshow presentation.
+fn write_slideshow_lang_index(
     lang_output: &Path,
     lang: &Language,
     book_title: &str,
-    is_slideshow: bool,
     all_items: &[SiteItem],
 ) -> Result<()> {
-    let has_presentation = all_items.iter().any(|i| i.rel_path_str() == "presentation");
-    let has_landing = all_items.iter().any(|i| i.rel_path_str() == "landing");
-
-    let (should_write, target) = if is_slideshow {
-        (
-            has_landing || has_presentation,
-            format!("/{}/presentation.html", lang.code),
-        )
-    } else {
-        (has_landing, format!("/{}/landing.html", lang.code))
-    };
+    let should_write = all_items.iter().any(|i| i.rel_path_str() == "presentation");
+    let target = format!("/{}/presentation.html", lang.code);
 
     if should_write {
         write_redirect_index(
@@ -1180,20 +1226,50 @@ fn render_single(item: &ContentItem, template: &Option<PathBuf>) -> Result<Strin
     if name.contains("slideshow") {
         return Ok(render_slideshow_vue(item));
     }
-    if name == "blog" {
-        let tmpl = get_builtin_template("blog/post").unwrap_or_default();
-        return Ok(render_with_template(item, "blog/post", tmpl));
+    let theme = if is_blog_name(&name) {
+        Some(Theme::builtin_blog())
+    } else if get_builtin_template(&name).is_none() && template.exists() {
+        Some(Theme::from_path(template).map_err(|e| anyhow!(e))?)
+    } else {
+        None
+    };
+    if let Some(theme) = theme {
+        return render_single_with_theme(&theme, item);
     }
     if let Some(builtin) = get_builtin_template(&name) {
         return Ok(render_with_template(item, &name, builtin));
     }
-    if template.exists() {
-        let content = read_custom_template(template)?;
-        return Ok(render_with_template(item, "custom", &content));
-    }
 
     // TODO: template registry lookup (see TemplateSource::from_registry).
     unimplemented!("template registry lookup is not implemented yet")
+}
+
+/// Render one file through a theme: the page's `layout:` or the default
+/// layout, with a store holding just this page and default site config.
+fn render_single_with_theme(theme: &Theme, item: &ContentItem) -> Result<String> {
+    let config = SiteConfig::default();
+    let layout = item
+        .meta
+        .get("layout")
+        .and_then(|l| l.as_str())
+        .unwrap_or(config.build.default_layout());
+    let template = theme.layout(layout).map_err(|e| anyhow!(e))?;
+    let html = item.rendered_content.clone().unwrap_or_default();
+    let store = SiteStore {
+        site: config.site,
+        params: config.params,
+        page: Some(PageData {
+            summary: ItemSummary::new("page".into(), String::new(), item.meta.clone(), &item.text),
+            html,
+        }),
+        root: String::new(),
+        items: Vec::new(),
+        tags: Vec::new(),
+        search_index: String::new(),
+        languages: Vec::new(),
+    };
+    let env = PageEnv { root: "", assets: "assets/", hreflang: "" };
+    Ok(render_theme_page(template, &store, &env).html)
 }
 
 fn copy_single_assets(output: &Path, item: &ContentItem) -> Result<()> {

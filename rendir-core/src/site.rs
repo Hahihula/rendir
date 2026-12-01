@@ -7,6 +7,10 @@
 //! base_url = "https://example.gitlab.io/"
 //! author = "me"
 //! language = "en"
+//! home = "index"      # page written to index.html (default: index)
+//!
+//! [build]
+//! default_layout = "post"   # layout for pages without `layout:` (default: post)
 //!
 //! [params]            # free-form; passed to templates untouched
 //! links = [{ label = "GitHub", url = "https://github.com/me" }]
@@ -22,14 +26,32 @@ pub const CONFIG_FILE: &str = "rendir.toml";
 #[derive(Debug, Clone, PartialEq)]
 pub struct SiteConfig {
     pub site: SiteMeta,
+    pub build: BuildConfig,
     /// Free-form `[params]` table as JSON (always an object).
     pub params: serde_json::Value,
+}
+
+/// `[build]`: how pages are turned into files.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BuildConfig {
+    /// Layout for pages without `layout:` in their frontmatter. Empty means
+    /// [`BuildConfig::DEFAULT_LAYOUT`].
+    pub default_layout: String,
+}
+
+impl BuildConfig {
+    pub const DEFAULT_LAYOUT: &'static str = "post";
+
+    pub fn default_layout(&self) -> &str {
+        if self.default_layout.is_empty() { Self::DEFAULT_LAYOUT } else { &self.default_layout }
+    }
 }
 
 impl Default for SiteConfig {
     fn default() -> Self {
         Self {
             site: SiteMeta::default(),
+            build: BuildConfig::default(),
             params: serde_json::Value::Object(Default::default()),
         }
     }
@@ -39,6 +61,7 @@ impl Default for SiteConfig {
 #[serde(default, deny_unknown_fields)]
 struct RawConfig {
     site: RawSite,
+    build: RawBuild,
     params: toml::Table,
 }
 
@@ -52,6 +75,13 @@ struct RawSite {
     base_url: String,
     author: String,
     language: String,
+    home: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct RawBuild {
+    default_layout: String,
 }
 
 impl SiteConfig {
@@ -65,6 +95,10 @@ impl SiteConfig {
                 base_url: raw.site.base_url,
                 author: raw.site.author,
                 language: raw.site.language,
+                home: raw.site.home,
+            },
+            build: BuildConfig {
+                default_layout: raw.build.default_layout,
             },
             params: toml_to_json(toml::Value::Table(raw.params)),
         })
@@ -78,7 +112,7 @@ impl SiteConfig {
                 description: book.book.description.clone().unwrap_or_default(),
                 author: book.author().unwrap_or_default(),
                 language: book.book.language.clone().unwrap_or_default(),
-                base_url: String::new(),
+                ..SiteMeta::default()
             },
             ..Self::default()
         }
@@ -173,6 +207,17 @@ os = "Espressif"
                 "neofetch": { "os": "Espressif" }
             })
         );
+    }
+
+    #[test]
+    fn home_and_default_layout() {
+        let cfg = SiteConfig::parse("[site]\nhome = \"landing\"\n[build]\ndefault_layout = \"page\"\n").unwrap();
+        assert_eq!(cfg.site.home_id(), "landing");
+        assert_eq!(cfg.build.default_layout(), "page");
+
+        let defaults = SiteConfig::default();
+        assert_eq!(defaults.site.home_id(), "index");
+        assert_eq!(defaults.build.default_layout(), "post");
     }
 
     #[test]
