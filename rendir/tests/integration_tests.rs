@@ -289,11 +289,11 @@ fn test_i18n_build_detects_all_languages() {
     assert!(output_dir.join("de").is_dir());
     assert!(output_dir.join("fr").is_dir());
 
-    // Check root index has links to all languages
+    // Check root index has (relative) links to all languages
     let root_content = fs::read_to_string(output_dir.join("index.html")).unwrap();
-    assert!(root_content.contains("/en/"));
-    assert!(root_content.contains("/de/"));
-    assert!(root_content.contains("/fr/"));
+    assert!(root_content.contains(r#"href="en/""#));
+    assert!(root_content.contains(r#"href="de/""#));
+    assert!(root_content.contains(r#"href="fr/""#));
 }
 
 #[test]
@@ -1144,4 +1144,132 @@ fn test_mdbook_pages_use_local_vue() {
     let deep = fs::read_to_string(output.join("part/deep.html")).unwrap();
     assert!(deep.contains(r#"<script src="../assets/rendir/vue.js"></script>"#));
     assert!(output.join("assets/rendir/vue.js").exists());
+}
+
+#[test]
+fn test_rss_links_are_absolute_with_base_url() {
+    let temp_dir = TempDir::new().unwrap();
+    let content = temp_dir.path().join("content");
+    let output = temp_dir.path().join("out");
+    write_min_blog(
+        &content,
+        "[site]\ntitle = \"x\"\nbase_url = \"https://example.gitlab.io/sub\"\nlanguage = \"cs\"\n",
+    );
+    let assert = rendir_cmd()
+        .args(["build", "-t", "blog", "-i"])
+        .arg(&content)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
+    assert!(!stderr.contains("base_url is not set"), "{stderr}");
+
+    let feed = fs::read_to_string(output.join("feed.xml")).unwrap();
+    assert!(feed.contains("<link>https://example.gitlab.io/sub/</link>"), "{feed}");
+    assert!(feed.contains("<link>https://example.gitlab.io/sub/posts/a.html</link>"), "{feed}");
+    assert!(feed.contains("<guid>https://example.gitlab.io/sub/posts/a.html</guid>"), "{feed}");
+    assert!(feed.contains(r#"<atom:link href="https://example.gitlab.io/sub/feed.xml" rel="self""#), "{feed}");
+    assert!(feed.contains("<language>cs</language>"), "{feed}");
+}
+
+#[test]
+fn test_rss_without_base_url_warns() {
+    let temp_dir = TempDir::new().unwrap();
+    let content = temp_dir.path().join("content");
+    write_min_blog(&content, "");
+    let assert = rendir_cmd()
+        .args(["build", "-t", "blog", "-i"])
+        .arg(&content)
+        .arg("-o")
+        .arg(temp_dir.path().join("out"))
+        .assert()
+        .success();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
+    assert!(stderr.contains("base_url is not set"), "{stderr}");
+}
+
+#[test]
+fn test_single_language_slideshow_embeds_slides() {
+    let temp_dir = TempDir::new().unwrap();
+    let content = temp_dir.path().join("content");
+    let output = temp_dir.path().join("out");
+    fs::create_dir_all(&content).unwrap();
+    fs::write(
+        content.join("presentation.md"),
+        "---\ntitle: My Talk\n---\n<Slide title=\"One\" type=\"full\">\nFirst\n</Slide>\n",
+    )
+    .unwrap();
+
+    rendir_cmd()
+        .args(["build", "-t", "slideshow", "-i"])
+        .arg(&content)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+
+    let html = fs::read_to_string(output.join("presentation.html")).unwrap();
+    for placeholder in ["{{STORE_DATA}}", "{{HREFLANG_TAGS}}", "{{RENDIR_VUE_SRC}}", "<title v-bind:title=\"title\">{{ title }}"] {
+        assert!(!html.contains(placeholder), "unfilled {placeholder}");
+    }
+    assert!(html.contains("<title v-bind:title=\"title\">My Talk</title>"));
+    let store = embedded_store(&html);
+    assert_eq!(store["title"], "My Talk");
+    assert!(!store["slides"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn test_mdbook_summary_next_to_book_toml() {
+    // Layout used by examples/mdbook: SUMMARY.md beside book.toml, links into src/.
+    let temp_dir = TempDir::new().unwrap();
+    let content = temp_dir.path().join("book");
+    let output = temp_dir.path().join("out");
+    fs::create_dir_all(content.join("text")).unwrap();
+    fs::write(content.join("book.toml"), "[book]\ntitle = \"B\"\nsrc = \"text\"\n").unwrap();
+    fs::write(content.join("SUMMARY.md"), "# Summary\n\n- [Intro](./text/intro.md)\n- [Two](text/two.md)\n").unwrap();
+    fs::write(content.join("text/intro.md"), "# Intro\n\nHello\n").unwrap();
+    fs::write(content.join("text/two.md"), "# Two\n").unwrap();
+
+    rendir_cmd()
+        .args(["build", "-t", "mdbook", "-i"])
+        .arg(&content)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+
+    let index = fs::read_to_string(output.join("index.html")).unwrap();
+    assert!(index.contains("url='intro.html'"), "redirects to the first chapter: {index}");
+    let intro = fs::read_to_string(output.join("intro.html")).unwrap();
+    assert!(intro.contains("<title>Intro · B</title>"), "chapter title in <title>");
+    let store = embedded_store(&intro);
+    assert_eq!(store["current_chapter"]["url"], "intro.html");
+    assert!(store["current_chapter"]["content"].as_str().unwrap().contains("Hello"));
+    assert_eq!(store["chapters"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn test_i18n_links_work_under_a_subpath() {
+    let temp_dir = TempDir::new().unwrap();
+    let content = temp_dir.path().join("content");
+    let output = temp_dir.path().join("out");
+    for lang in ["en", "de"] {
+        fs::create_dir_all(content.join(lang).join("posts")).unwrap();
+        fs::write(content.join(lang).join("index.md"), "---\ntitle: Home\n---\nx\n").unwrap();
+        fs::write(content.join(lang).join("posts/a.md"), "---\ntitle: A\n---\nx\n").unwrap();
+    }
+    rendir_cmd()
+        .args(["build", "-t", "blog", "-i"])
+        .arg(&content)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+
+    let post = fs::read_to_string(output.join("en/posts/a.html")).unwrap();
+    assert!(post.contains(r#"<link rel="alternate" hreflang="de" href="../../de/">"#), "{post}");
+    let home = fs::read_to_string(output.join("de/index.html")).unwrap();
+    assert!(home.contains(r#"<link rel="alternate" hreflang="en" href="../en/">"#), "{home}");
+    assert!(home.contains(r#"src="../assets/rendir/vue.js""#));
 }

@@ -19,8 +19,19 @@ pub struct RssFeed {
     pub description: String,
     pub link: String,
     pub language: String,
+    /// Absolute URL of the feed itself (`<atom:link rel="self">`), if known.
+    pub self_url: Option<String>,
     pub items: Vec<RssItem>,
     pub last_build_date: String,
+}
+
+/// Join a site's `base_url` and a site-relative URL into an absolute URL.
+/// Returns `rel` unchanged when `base_url` is empty.
+pub fn absolute_url(base_url: &str, rel: &str) -> String {
+    if base_url.is_empty() {
+        return rel.to_string();
+    }
+    format!("{}/{}", base_url.trim_end_matches('/'), rel.trim_start_matches('/'))
 }
 
 impl RssFeed {
@@ -30,6 +41,7 @@ impl RssFeed {
             description: description.to_string(),
             link: link.to_string(),
             language: "en".to_string(),
+            self_url: None,
             items: Vec::new(),
             last_build_date: now_rfc2822(),
         }
@@ -43,11 +55,18 @@ impl RssFeed {
         let mut xml = String::new();
         xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
         xml.push_str(
-            "<rss version=\"2.0\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\">\n",
+            "<rss version=\"2.0\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\" \
+             xmlns:atom=\"http://www.w3.org/2005/Atom\">\n",
         );
         xml.push_str("  <channel>\n");
         append_xml(&mut xml, 2, "title", &self.title);
         append_xml(&mut xml, 2, "link", &self.link);
+        if let Some(self_url) = &self.self_url {
+            xml.push_str(&format!(
+                "    <atom:link href=\"{}\" rel=\"self\" type=\"application/rss+xml\"/>\n",
+                xml_escape(self_url)
+            ));
+        }
         append_xml(&mut xml, 2, "description", &self.description);
         append_xml(&mut xml, 2, "language", &self.language);
         append_xml(&mut xml, 2, "lastBuildDate", &self.last_build_date);
@@ -96,6 +115,8 @@ fn append_xml(xml: &mut String, indent: usize, tag: &str, value: &str) {
 
 fn append_xml_cdata(xml: &mut String, indent: usize, tag: &str, value: &str) {
     let spaces = " ".repeat(indent);
+    // `]]>` would end the CDATA section early: split it across two sections.
+    let value = value.replace("]]>", "]]]]><![CDATA[>");
     xml.push_str(&format!(
         "{}<{}><![CDATA[{}]]></{}>\n",
         spaces, tag, value, tag
@@ -206,6 +227,40 @@ fn secs_to_datetime(secs: u64) -> (i32, u32, u32, u32, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absolute_urls() {
+        assert_eq!(absolute_url("https://x.io/", "posts/a.html"), "https://x.io/posts/a.html");
+        assert_eq!(absolute_url("https://x.io/blog", "/feed.xml"), "https://x.io/blog/feed.xml");
+        assert_eq!(absolute_url("", "posts/a.html"), "posts/a.html");
+    }
+
+    #[test]
+    fn atom_self_link() {
+        let mut feed = RssFeed::new("B", "d", "https://x.io/");
+        assert!(!feed.to_xml().contains("atom:link href"));
+        feed.self_url = Some("https://x.io/feed.xml".into());
+        assert!(feed.to_xml().contains(
+            r#"<atom:link href="https://x.io/feed.xml" rel="self" type="application/rss+xml"/>"#
+        ));
+    }
+
+    #[test]
+    fn cdata_terminator_in_content_is_split() {
+        let mut feed = RssFeed::new("B", "d", "/");
+        feed.add_item(RssItem {
+            title: "t".into(),
+            link: "l".into(),
+            description: "d".into(),
+            author: None,
+            pub_date: String::new(),
+            categories: vec![],
+            guid: "g".into(),
+            content_html: Some("<code>a[b[0]]></code>".into()),
+        });
+        let xml = feed.to_xml();
+        assert!(xml.contains("<![CDATA[<code>a[b[0]]]]><![CDATA[></code>]]>"), "{xml}");
+    }
 
     #[test]
     fn test_feed_basic_xml() {

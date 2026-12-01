@@ -8,7 +8,7 @@ use rendir_core::{
     mdbook::{BookToml, Chapter, Summary},
     parse_markdown_with_path, render_html, render_mdbook_vue,
     render_slideshow_vue, render_with_template,
-    rss::{RssFeed, RssItem, parse_date_to_rfc2822, strip_html},
+    rss::{RssFeed, RssItem, absolute_url, parse_date_to_rfc2822, strip_html},
     search::{SearchDocument, SearchIndex},
     runtime::{self, VueBuild, VueSource},
     site::SiteConfig,
@@ -574,8 +574,8 @@ struct SiteBuild<'a> {
     config: &'a SiteConfig,
     items: &'a [SiteItem],
     search_index: String,
+    /// Languages of an i18n build (one entry, or empty, otherwise).
     languages: Vec<Language>,
-    hreflang: String,
     /// Directory the pages are written to (`output` or `output/<lang>`).
     out_dir: &'a Path,
     /// How many levels `out_dir` is below the output root (for `assets/`).
@@ -633,7 +633,13 @@ fn render_site(b: &SiteBuild) -> Result<()> {
             languages: b.languages.clone(),
         };
 
-        let env = PageEnv { root: &root, assets: &assets, hreflang: &b.hreflang };
+        let hreflang = if b.languages.len() > 1 {
+            let to_output_root = format!("{root}{}", "../".repeat(b.out_depth));
+            generate_hreflang_tags(&b.languages, &b.config.site.base_url, &to_output_root)
+        } else {
+            String::new()
+        };
+        let env = PageEnv { root: &root, assets: &assets, hreflang: &hreflang };
         let rendered = render_theme_page(template, &store, &env);
         // Frontmatter is free-form: an absent `page.meta.*` key is normal.
         // Anything else that doesn't resolve is likely a typo.
@@ -698,6 +704,25 @@ struct BuildContext<'a> {
     summary: Option<&'a Summary>,
 }
 
+/// The book's `SUMMARY.md`: in the source folder (mdbook's layout), or else
+/// next to `book.toml` — then its links (`./src/intro.md`) are rebased onto
+/// the source folder so chapters match the scanned files.
+fn load_summary(input: &Path, src_dir: &Path) -> Option<Summary> {
+    let in_src = src_dir.join("SUMMARY.md");
+    if in_src.exists() {
+        return Summary::from_path(&in_src);
+    }
+    let in_root = input.join("SUMMARY.md");
+    if src_dir == input || !in_root.exists() {
+        return None;
+    }
+    let mut summary = Summary::from_path(&in_root)?;
+    if let Ok(prefix) = src_dir.strip_prefix(input) {
+        summary.strip_path_prefix(prefix);
+    }
+    Some(summary)
+}
+
 /// `<input>/book.toml`, if present and valid (used for mdbook's `src` only;
 /// site metadata comes from [`SiteConfig`]).
 fn load_book_toml(input: &Path) -> Option<BookToml> {
@@ -742,11 +767,7 @@ fn run_build(input: &Path, output: &Path, template: &Option<PathBuf>, offline: b
         runtime::write_runtime_assets(output, &vue)?;
     }
 
-    let summary = src_dir
-        .join("SUMMARY.md")
-        .exists()
-        .then(|| Summary::from_path(&src_dir.join("SUMMARY.md")))
-        .flatten();
+    let summary = load_summary(input, &src_dir);
 
     let languages = I18nBuilder::detect_languages(&src_dir);
     if languages.len() > 1 {
@@ -772,7 +793,6 @@ fn run_build(input: &Path, output: &Path, template: &Option<PathBuf>, offline: b
             items: &all_items,
             search_index,
             languages: languages.clone(),
-            hreflang: String::new(),
             out_dir: output,
             out_depth: 0,
         })?;
@@ -780,7 +800,7 @@ fn run_build(input: &Path, output: &Path, template: &Option<PathBuf>, offline: b
             copy_item_assets(item, &src_dir)?;
         }
         copy_theme_assets(&theme, output)?;
-        write_rss_feed(output, &all_items, &book_title, &config.site.description)?;
+        write_rss_feed(output, &all_items, &book_title, &config)?;
         println!("Build completed successfully.");
         return Ok(());
     }
@@ -815,7 +835,7 @@ fn run_build(input: &Path, output: &Path, template: &Option<PathBuf>, offline: b
     }
 
     write_root_index(output, summary.as_ref(), &book_title)?;
-    write_rss_feed(output, &all_items, &book_title, &config.site.description)?;
+    write_rss_feed(output, &all_items, &book_title, &config)?;
 
     println!("Build completed successfully.");
     Ok(())
@@ -838,6 +858,11 @@ fn render_builtin_page(name: &str, item: &SiteItem, ctx: &BuildContext) -> Strin
 
     if name == "mdbook" {
         return render_mdbook_page(&rel, item, ctx);
+    }
+    // Same renderer as the i18n build: it embeds the slides as store data.
+    // (The generic string template left `{{STORE_DATA}}` unfilled.)
+    if name.contains("slideshow") {
+        return render_slideshow_vue(&item.content_item()).replace("{{HREFLANG_TAGS}}", "");
     }
 
     let Some(template) = get_builtin_template(name) else {
@@ -946,13 +971,9 @@ fn asset_dest(rel_path: &Path, relative_to_content: &Path) -> PathBuf {
     }
 }
 
-/// Generate `feed.xml` from any items carrying a `date` (newest first, max 20).
-fn write_rss_feed(
-    output: &Path,
-    items: &[SiteItem],
-    book_title: &str,
-    description: &str,
-) -> Result<()> {
+/// Generate `feed.xml` from items carrying a `date` (newest first, max 20).
+/// Links are absolute when `[site] base_url` is set (feed readers need that).
+fn write_rss_feed(output: &Path, items: &[SiteItem], title: &str, config: &SiteConfig) -> Result<()> {
     let mut dated: Vec<&SiteItem> = items
         .iter()
         .filter(|i| i.metadata.contains_key("date"))
@@ -966,11 +987,27 @@ fn write_rss_feed(
         date(b).cmp(&date(a))
     });
 
-    let description = if description.is_empty() { "Rendir site" } else { description };
-    let mut feed = RssFeed::new(book_title, description, "/");
+    let site = &config.site;
+    let base = site.base_url.as_str();
+    if base.is_empty() {
+        eprintln!(
+            "Warning: [site] base_url is not set in rendir.toml; feed.xml links are relative, \
+             which most feed readers cannot follow."
+        );
+    }
+    let description = if site.description.is_empty() { "Rendir site" } else { &site.description };
+    let mut feed = RssFeed::new(title, description, &absolute_url(base, ""));
+    if !base.is_empty() {
+        feed.self_url = Some(absolute_url(base, "feed.xml"));
+    }
+    if !site.language.is_empty() {
+        feed.language = site.language.clone();
+    }
 
+    let home = site.home_id();
     for item in dated.into_iter().take(20) {
-        let url = format!("{}.html", item.rel_path_str().replace("src/", ""));
+        let rel = item_rel_out(item, home).to_string_lossy().replace('\\', "/");
+        let url = absolute_url(base, &rel);
         let date = item.metadata.get("date").cloned().unwrap_or_default();
         feed.add_item(RssItem {
             title: item.metadata.get("title").cloned().unwrap_or_default(),
@@ -1064,7 +1101,6 @@ fn run_build_i18n(
     let src_dir = resolve_src_dir(input, load_book_toml(input).as_ref());
     let book_title = config.title_or("Site");
 
-    let hreflang_tags = generate_hreflang_tags(languages);
     let theme = site_theme(source)?;
 
     for lang in languages {
@@ -1103,7 +1139,6 @@ fn run_build_i18n(
                 items: &all_items,
                 search_index: build_search_index(&search_docs),
                 languages: languages.to_vec(),
-                hreflang: hreflang_tags.clone(),
                 out_dir: &lang_output,
                 out_depth: 1,
             })?;
@@ -1114,6 +1149,8 @@ fn run_build_i18n(
             if let Some(parent) = item.output_path.parent() {
                 fs::create_dir_all(parent)?;
             }
+            let rel = item.output_path.strip_prefix(output).unwrap_or(&item.output_path);
+            let hreflang_tags = generate_hreflang_tags(languages, &config.site.base_url, &relative_root(rel));
             let html = finish_builtin_page(
                 &render_i18n_page(item, lang, is_slideshow, &hreflang_tags, &i18n),
                 output,
@@ -1215,7 +1252,8 @@ fn write_slideshow_lang_index(
     all_items: &[SiteItem],
 ) -> Result<()> {
     let should_write = all_items.iter().any(|i| i.rel_path_str() == "presentation");
-    let target = format!("/{}/presentation.html", lang.code);
+    // Relative, so the site works under a sub-path (e.g. GitLab project pages).
+    let target = "presentation.html".to_string();
 
     if should_write {
         write_redirect_index(
@@ -1241,9 +1279,9 @@ fn write_language_selector(
         .iter()
         .map(|l| {
             let href = if is_slideshow {
-                format!("/{}/presentation.html", l.code)
+                format!("{}/presentation.html", l.code)
             } else {
-                format!("/{}/", l.code)
+                format!("{}/", l.code)
             };
             format!("<li><a href=\"{href}\">{}</a></li>", l.name)
         })
@@ -1273,14 +1311,19 @@ fn write_language_selector(
     Ok(())
 }
 
-fn generate_hreflang_tags(languages: &[Language]) -> String {
+/// `<link rel="alternate" hreflang>` tags pointing at each language's home.
+/// Absolute when `base_url` is set (what search engines want), otherwise
+/// relative via `to_output_root` (the path from the page to the output root).
+fn generate_hreflang_tags(languages: &[Language], base_url: &str, to_output_root: &str) -> String {
     languages
         .iter()
         .map(|lang| {
-            format!(
-                r#"<link rel="alternate" hreflang="{}" href="/{}">"#,
-                lang.code, lang.code
-            )
+            let href = if base_url.is_empty() {
+                format!("{to_output_root}{}/", lang.code)
+            } else {
+                absolute_url(base_url, &format!("{}/", lang.code))
+            };
+            format!(r#"<link rel="alternate" hreflang="{}" href="{href}">"#, lang.code)
         })
         .collect::<Vec<_>>()
         .join("\n    ")
