@@ -1,0 +1,59 @@
+# rendir — GitLab CI/CD component: build a site with the rendir Docker image.
+#
+#   include:
+#     - component: $CI_SERVER_FQDN/hahihula/rendir/build@v0.2.0
+#       inputs:
+#         job_name: pages          # "pages" + output "public" => GitLab Pages
+#         template: themes/mine    # built-in name (blog, mdbook, slideshow) or a theme folder
+#
+# The job's keys can be extended by redefining the same job name in your
+# .gitlab-ci.yml (e.g. add `rules:` so it only runs on the default branch).
+spec:
+  inputs:
+    job_name:
+      description: Name of the build job. Use "pages" to deploy to GitLab Pages.
+      default: rendir
+    stage:
+      description: Stage the job runs in.
+      default: build
+    input:
+      description: Content directory (markdown, rendir.toml).
+      default: content
+    output:
+      description: Output directory, uploaded as the job artifact. GitLab Pages expects "public".
+      default: public
+    template:
+      description: Built-in template (blog, mdbook, slideshow) or path to a theme folder.
+      default: blog
+    version:
+      description: rendir version (Docker Hub image tag hahihula/rendir:<version>). Pin it for reproducible builds.
+      default: "0.2.0"
+    image:
+      description: Docker image without tag (override for a mirror).
+      default: hahihula/rendir
+    offline:
+      description: Use the Vue build embedded in rendir instead of downloading the newest matching one.
+      type: boolean
+      default: false
+    args:
+      description: Extra arguments passed to `rendir build`.
+      default: ""
+---
+"$[[ inputs.job_name ]]":
+  stage: $[[ inputs.stage ]]
+  image:
+    name: "$[[ inputs.image ]]:$[[ inputs.version ]]"
+    entrypoint: [""]
+  variables:
+    RENDIR_OFFLINE: "$[[ inputs.offline ]]"
+  script:
+    - rendir --version
+    - >
+      rendir build
+      --input "$[[ inputs.input ]]"
+      --output "$[[ inputs.output ]]"
+      --template "$[[ inputs.template ]]"
+      $[[ inputs.args ]]
+  artifacts:
+    paths:
+      - "$[[ inputs.output ]]"

@@ -58,6 +58,49 @@ All templates embed store data via `<script id="store-data" type="application/js
 - 📂 Directory-based content organization
 - 🔌 Extensible architecture with component registry
 
+## Use in CI
+
+Most sites don't need a Rust toolchain: build them with the published image
+`hahihula/rendir` (Docker Hub, tags `X.Y.Z`, `X.Y`, `latest`). Pin a version —
+built sites still get a current Vue, which rendir downloads at build time.
+
+**GitLab** — the CI/CD component (here deploying to GitLab Pages):
+
+```yaml
+include:
+  - component: $CI_SERVER_FQDN/hahihula/rendir/build@v0.2.0
+    inputs:
+      job_name: pages        # "pages" + output "public" => GitLab Pages
+      template: blog         # or a theme folder, e.g. themes/mine
+      input: content
+      output: public
+
+pages:                       # optional: extend the job, e.g. deploy only from the default branch
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+```
+
+Inputs: `job_name`, `stage`, `input`, `output`, `template`, `version`,
+`image`, `offline`, `args` (see `templates/build.yml`).
+
+**GitHub** — the [rendir action](https://github.com/Hahihula/rendir-action):
+
+```yaml
+- uses: actions/checkout@v4
+- uses: Hahihula/rendir-action@v0.2.0
+  with:
+    input: content
+    output: public
+    template: blog
+```
+
+**Anywhere with Docker:**
+
+```bash
+docker run --rm -v "$PWD:/site" -w /site hahihula/rendir:0.2.0 \
+  build --input content --output public --template blog
+```
+
 ## Installation
 
 ### From Source
