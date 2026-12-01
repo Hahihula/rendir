@@ -10,6 +10,7 @@ use rendir_core::{
     render_slideshow_vue, render_with_template,
     rss::{RssFeed, RssItem, parse_date_to_rfc2822, strip_html},
     search::{SearchDocument, SearchIndex},
+    runtime::{self, VueBuild, VueSource},
     site::SiteConfig,
     theme::{HOME_LAYOUT, PageEnv, Theme, relative_root, render_page as render_theme_page},
     types::{
@@ -60,6 +61,9 @@ enum Commands {
         /// Built-in template name, a local template path, or a registry name.
         #[arg(short, long)]
         template: Option<PathBuf>,
+        /// Don't download Vue; use the copy embedded in rendir.
+        #[arg(long, env = "RENDIR_OFFLINE", value_parser = clap::builder::BoolishValueParser::new())]
+        offline: bool,
     },
     /// Watch the input/template, rebuild on change, and serve the result locally.
     Dev {
@@ -75,6 +79,9 @@ enum Commands {
         /// Port for the local dev server.
         #[arg(short, long, default_value_t = 3000)]
         port: u16,
+        /// Don't download Vue; use the copy embedded in rendir.
+        #[arg(long, env = "RENDIR_OFFLINE", value_parser = clap::builder::BoolishValueParser::new())]
+        offline: bool,
     },
 }
 
@@ -134,6 +141,86 @@ impl TemplateSource {
             _ => None,
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Vue runtime (fresh download, embedded fallback)
+// ---------------------------------------------------------------------------
+
+/// Overrides the Vue download URL (e.g. an internal mirror).
+const VUE_URL_ENV: &str = "RENDIR_VUE_URL";
+const VUE_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Fetched builds, per URL, for the life of the process (dev rebuilds).
+static VUE_CACHE: std::sync::Mutex<Option<(String, VueBuild)>> = std::sync::Mutex::new(None);
+
+/// The Vue build to ship: a fresh download matching `spec`, else the
+/// embedded copy if it satisfies `spec`, else an error.
+fn resolve_vue(spec: &str, offline: bool) -> Result<VueBuild> {
+    let embedded = VueBuild::embedded();
+    let embedded_ok = runtime::version_matches(spec, &embedded.version);
+
+    if offline {
+        if embedded_ok {
+            println!("Vue {} (embedded, --offline)", embedded.version);
+            return Ok(embedded);
+        }
+        return Err(anyhow!(
+            "--offline: the embedded Vue {} does not satisfy [build] vue = \"{spec}\"",
+            embedded.version
+        ));
+    }
+
+    let url = std::env::var(VUE_URL_ENV).unwrap_or_else(|_| runtime::unpkg_url(spec));
+    if let Some((cached_url, build)) = VUE_CACHE.lock().unwrap().as_ref()
+        && *cached_url == url
+    {
+        return Ok(build.clone());
+    }
+
+    match fetch_vue(&url, spec) {
+        Ok(build) => {
+            println!("Vue {} (downloaded from {url})", build.version);
+            *VUE_CACHE.lock().unwrap() = Some((url, build.clone()));
+            Ok(build)
+        }
+        Err(e) if embedded_ok => {
+            eprintln!(
+                "Warning: could not download Vue \"{spec}\" from {url}: {e}\n         \
+                 using the embedded Vue {} instead",
+                embedded.version
+            );
+            Ok(embedded)
+        }
+        Err(e) => Err(anyhow!(
+            "could not download Vue \"{spec}\" from {url} ({e}), and the embedded Vue {} \
+             does not satisfy it",
+            embedded.version
+        )),
+    }
+}
+
+fn fetch_vue(url: &str, spec: &str) -> Result<VueBuild> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(VUE_FETCH_TIMEOUT)
+        .build()?;
+    let response = client.get(url).send()?;
+    if !response.status().is_success() {
+        return Err(anyhow!("HTTP {}", response.status()));
+    }
+    let js = response.text()?;
+    let version = runtime::validate_vue(&js, spec).map_err(|e| anyhow!(e))?;
+    Ok(VueBuild {
+        js,
+        version,
+        source: VueSource::Fetched(url.to_string()),
+    })
+}
+
+/// Point a non-theme built-in page's Vue `<script src>` at the runtime file.
+fn finish_builtin_page(html: &str, output: &Path, page_path: &Path) -> String {
+    let rel = page_path.strip_prefix(output).unwrap_or(page_path);
+    runtime::set_vue_src(html, &runtime::runtime_src(rel, runtime::VUE_FILE))
 }
 
 // ---------------------------------------------------------------------------
@@ -638,7 +725,7 @@ fn resolve_src_dir(input: &Path, book_toml: Option<&BookToml>) -> PathBuf {
     })
 }
 
-fn run_build(input: &Path, output: &Path, template: &Option<PathBuf>) -> Result<()> {
+fn run_build(input: &Path, output: &Path, template: &Option<PathBuf>, offline: bool) -> Result<()> {
     let mut registry = ComponentRegistry::new();
     register_builtin_components(&mut registry);
     fs::create_dir_all(output)?;
@@ -649,6 +736,12 @@ fn run_build(input: &Path, output: &Path, template: &Option<PathBuf>) -> Result<
     let book_toml = load_book_toml(input);
     let src_dir = resolve_src_dir(input, book_toml.as_ref());
 
+    // Every template runs on Vue; ship it with the site (assets/rendir/).
+    if source.is_some() {
+        let vue = resolve_vue(config.build.vue_spec(), offline)?;
+        runtime::write_runtime_assets(output, &vue)?;
+    }
+
     let summary = src_dir
         .join("SUMMARY.md")
         .exists()
@@ -657,7 +750,7 @@ fn run_build(input: &Path, output: &Path, template: &Option<PathBuf>) -> Result<
 
     let languages = I18nBuilder::detect_languages(&src_dir);
     if languages.len() > 1 {
-        return run_build_i18n(input, output, source.as_ref(), &languages);
+        return run_build_i18n(input, output, source.as_ref(), &languages, &config);
     }
 
     let book_title = config.title_or("Book");
@@ -711,7 +804,7 @@ fn run_build(input: &Path, output: &Path, template: &Option<PathBuf>) -> Result<
         }
 
         let html = match &source {
-            Some(src) => render_page(src, item, &ctx)?,
+            Some(src) => finish_builtin_page(&render_page(src, item, &ctx)?, output, &item.output_path),
             None => render_html(&item.content_item()),
         };
 
@@ -954,6 +1047,7 @@ fn run_build_i18n(
     output: &Path,
     source: Option<&TemplateSource>,
     languages: &[Language],
+    config: &SiteConfig,
 ) -> Result<()> {
     let is_slideshow = source
         .and_then(TemplateSource::builtin_name)
@@ -967,7 +1061,6 @@ fn run_build_i18n(
         eprintln!("Warning: i18n index build failed: {e}");
     }
 
-    let config = SiteConfig::load(input).map_err(|e| anyhow!(e))?;
     let src_dir = resolve_src_dir(input, load_book_toml(input).as_ref());
     let book_title = config.title_or("Site");
 
@@ -1006,7 +1099,7 @@ fn run_build_i18n(
         if let Some(theme) = &theme {
             render_site(&SiteBuild {
                 theme,
-                config: &config,
+                config,
                 items: &all_items,
                 search_index: build_search_index(&search_docs),
                 languages: languages.to_vec(),
@@ -1021,7 +1114,11 @@ fn run_build_i18n(
             if let Some(parent) = item.output_path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let html = render_i18n_page(item, lang, is_slideshow, &hreflang_tags, &i18n);
+            let html = finish_builtin_page(
+                &render_i18n_page(item, lang, is_slideshow, &hreflang_tags, &i18n),
+                output,
+                &item.output_path,
+            );
             warn_if_small(&item.output_path, &html);
             fs::write(&item.output_path, &html)?;
             println!("Generated: {}", item.output_path.display());
@@ -1207,10 +1304,23 @@ fn convert_file(
 
     match output {
         Some(path) => {
+            // Templated pages run on Vue: ship the embedded copy next to the
+            // page (single-file convert never touches the network for it).
+            let html = if template.is_some() {
+                let dir = path.parent().unwrap_or(Path::new(""));
+                runtime::write_runtime_assets(dir, &VueBuild::embedded())?;
+                runtime::set_vue_src(&html, &runtime::runtime_src(Path::new("page.html"), runtime::VUE_FILE))
+            } else {
+                html
+            };
             fs::write(path, &html)?;
             copy_single_assets(path, &item)?;
         }
-        None => println!("{html}"),
+        // Printing to stdout: there is no folder for runtime files.
+        None => println!(
+            "{}",
+            runtime::set_vue_src(&html, &runtime::unpkg_url(runtime::VUE_EMBEDDED_VERSION))
+        ),
     }
     Ok(())
 }
@@ -1464,11 +1574,11 @@ fn event_is_relevant(res: &notify::Result<notify::Event>, output_abs: Option<&Pa
 }
 
 /// Watch input/template, rebuild on change, and serve `output` over HTTP.
-fn run_dev(input: &Path, output: &Path, template: &Option<PathBuf>, port: u16) -> Result<()> {
+fn run_dev(input: &Path, output: &Path, template: &Option<PathBuf>, port: u16, offline: bool) -> Result<()> {
     let version = Arc::new(AtomicUsize::new(0));
 
     // Initial build (don't bail on failure — let the watcher recover).
-    if run_build(input, output, template).is_ok() {
+    if run_build(input, output, template, offline).is_ok() {
         version.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -1530,7 +1640,7 @@ fn run_dev(input: &Path, output: &Path, template: &Option<PathBuf>, port: u16) -
         }
 
         println!("Change detected, rebuilding...");
-        match run_build(input, output, template) {
+        match run_build(input, output, template, offline) {
             Ok(_) => {
                 version.fetch_add(1, Ordering::SeqCst);
                 println!("Rebuild complete.\n");
@@ -1562,12 +1672,14 @@ fn main() -> Result<()> {
             input,
             output,
             template,
-        } => run_build(input, output, template),
+            offline,
+        } => run_build(input, output, template, *offline),
         Commands::Dev {
             input,
             output,
             template,
             port,
-        } => run_dev(input, output, template, *port),
+            offline,
+        } => run_dev(input, output, template, *port, *offline),
     }
 }

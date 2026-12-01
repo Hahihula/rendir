@@ -4,6 +4,7 @@ pub mod markdown;
 pub mod mdbook;
 pub mod render;
 pub mod rss;
+pub mod runtime;
 pub mod search;
 pub mod site;
 pub mod template;

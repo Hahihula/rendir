@@ -18,8 +18,6 @@ use std::path::{Path, PathBuf};
 
 const BLOG_INDEX: &str = include_str!("templates/blog/index.html");
 const BLOG_POST: &str = include_str!("templates/blog/post.html");
-const SEARCH_JS: &str = include_str!("templates/shared/search.js");
-const LANGUAGE_SELECTOR_JS: &str = include_str!("templates/shared/language-selector.js");
 
 /// Layout used by the home page when it sets no `layout:`.
 pub const HOME_LAYOUT: &str = "index";
@@ -120,10 +118,18 @@ pub struct PageEnv<'a> {
 }
 
 /// Render one page: `[[ … ]]` placeholders are filled from
-/// `{ site, params, page, root, assets, rendir: { store, search_js,
+/// `{ site, params, page, root, assets, rendir: { store, vue, search_js,
 /// language_selector_js, hreflang } }`.
+///
+/// `rendir.vue` / `rendir.search_js` / `rendir.language_selector_js` are
+/// `<script src>` tags for the runtime files in `assets/rendir/` (see
+/// [`crate::runtime`]).
 pub fn render_page(template: &str, store: &SiteStore, env: &PageEnv) -> crate::template::Rendered {
+    use crate::runtime::{ASSET_DIR, LANGUAGE_SELECTOR_FILE, SEARCH_FILE, VUE_FILE};
     let store_json = crate::render::store_json(store, r#"{"site":{"title":"Error"}}"#);
+    // `env.assets` points at `assets/`; runtime files live in `assets/rendir/`.
+    let runtime_dir = ASSET_DIR.trim_start_matches("assets/");
+    let script = |file: &str| format!(r#"<script src="{}{runtime_dir}/{file}"></script>"#, env.assets);
     let ctx = serde_json::json!({
         "site": store.site,
         "params": store.params,
@@ -132,8 +138,9 @@ pub fn render_page(template: &str, store: &SiteStore, env: &PageEnv) -> crate::t
         "assets": env.assets,
         "rendir": {
             "store": store_json,
-            "search_js": format!("<script>\n{SEARCH_JS}</script>"),
-            "language_selector_js": format!("<script>\n{LANGUAGE_SELECTOR_JS}</script>"),
+            "vue": script(VUE_FILE),
+            "search_js": script(SEARCH_FILE),
+            "language_selector_js": script(LANGUAGE_SELECTOR_FILE),
             "hreflang": env.hreflang,
         },
     });

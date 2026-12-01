@@ -18,7 +18,7 @@ exclude = [
 
 [dependencies]
 rendir-core = { path = "../rendir-core", version = "0.1.0" }
-clap = { version = "4.0", features = ["derive"] }
+clap = { version = "4.0", features = ["derive", "env"] }
 anyhow = { workspace = true }
 walkdir = "2.3"
 serde_json = "1.0"
