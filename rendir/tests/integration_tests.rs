@@ -3,6 +3,13 @@ use std::fs;
 use std::process::Command as ProcessCommand;
 use tempfile::TempDir;
 
+/// The rendir binary, never downloading Vue (tests must not need the network).
+fn rendir_cmd() -> Command {
+    let mut cmd = Command::cargo_bin("rendir").unwrap();
+    cmd.env("RENDIR_OFFLINE", "1");
+    cmd
+}
+
 #[test]
 #[ignore]
 fn test_build_rust_lang_book() {
@@ -39,8 +46,7 @@ fn test_build_rust_lang_book() {
     }
 
     println!("Building rust-lang/book with rendir...");
-    let result = Command::cargo_bin("rendir")
-        .unwrap()
+    let result = rendir_cmd()
         .arg("build")
         .arg("--input")
         .arg(&book_dir)
@@ -118,8 +124,7 @@ fn test_build_mdbook_documentation() {
         println!("  {:?}", entry.unwrap().path());
     }
 
-    let result = Command::cargo_bin("rendir")
-        .unwrap()
+    let result = rendir_cmd()
         .arg("build")
         .arg("--input")
         .arg(&guide_dir)
@@ -219,8 +224,7 @@ title: "Vítejte"
     )
     .unwrap();
 
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .arg("build")
         .arg("--input")
         .arg(&content_dir)
@@ -269,8 +273,7 @@ fn test_i18n_build_detects_all_languages() {
         .unwrap();
     }
 
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .arg("build")
         .arg("--input")
         .arg(&content_dir)
@@ -324,8 +327,7 @@ title: "Mein Blog"
     )
     .unwrap();
 
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .arg("build")
         .arg("--input")
         .arg(&content_dir)
@@ -369,8 +371,7 @@ This is a test.
     )
     .unwrap();
 
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .arg("convert")
         .arg("--input")
         .arg(&input_path)
@@ -402,8 +403,7 @@ title: "Test Post"
     )
     .unwrap();
 
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .arg("convert")
         .arg("--input")
         .arg(&input_path)
@@ -422,8 +422,7 @@ fn test_convert_nonexistent_input() {
     let temp_dir = TempDir::new().unwrap();
     let output_path = temp_dir.path().join("output.html");
 
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .arg("convert")
         .arg("--input")
         .arg("/nonexistent/input.md")
@@ -453,8 +452,7 @@ template: blog-landing
     )
     .unwrap();
 
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .arg("build")
         .arg("--input")
         .arg(&content_dir)
@@ -473,8 +471,7 @@ fn test_build_nonexistent_directory() {
     let temp_dir = TempDir::new().unwrap();
     let output_dir = temp_dir.path().join("output");
 
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .arg("build")
         .arg("--input")
         .arg("/nonexistent/content")
@@ -486,8 +483,7 @@ fn test_build_nonexistent_directory() {
 
 #[test]
 fn test_help_flag() {
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .arg("--help")
         .assert()
         .success();
@@ -495,8 +491,7 @@ fn test_help_flag() {
 
 #[test]
 fn test_convert_help() {
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .arg("convert")
         .arg("--help")
         .assert()
@@ -505,8 +500,7 @@ fn test_convert_help() {
 
 #[test]
 fn test_build_help() {
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .arg("build")
         .arg("--help")
         .assert()
@@ -541,8 +535,7 @@ Some text with ![Icon](images/icon.png) inline.
     fs::write(images_dir.join("logo.png"), "PNG_DATA").unwrap();
     fs::write(images_dir.join("icon.png"), "PNG_DATA").unwrap();
 
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .arg("build")
         .arg("--input")
         .arg(&content_dir)
@@ -582,8 +575,7 @@ title: "Test Page"
 
     fs::write(docs_dir.join("guide.pdf"), "PDF_DATA").unwrap();
 
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .arg("build")
         .arg("--input")
         .arg(&content_dir)
@@ -617,8 +609,7 @@ title: "Test Page"
     )
     .unwrap();
 
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .arg("build")
         .arg("--input")
         .arg(&content_dir)
@@ -653,8 +644,7 @@ title: "Test Post"
 
     fs::write(images_dir.join("logo.png"), "PNG_DATA").unwrap();
 
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .arg("convert")
         .arg("--input")
         .arg(&input_path)
@@ -701,8 +691,7 @@ title: "Chapter 1"
 
     fs::write(images_dir.join("diagram.png"), "PNG_DATA").unwrap();
 
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .arg("build")
         .arg("--input")
         .arg(&content_dir)
@@ -741,8 +730,7 @@ title: "Test Page"
     )
     .unwrap();
 
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .arg("build")
         .arg("--input")
         .arg(&content_dir)
@@ -835,8 +823,7 @@ fn test_blog_site_store_is_data_driven() {
     )
     .unwrap();
 
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .args(["build", "--input"])
         .arg(&content)
         .arg("--output")
@@ -874,8 +861,7 @@ fn test_blog_site_store_is_data_driven() {
 }
 
 fn build_site(content: &std::path::Path, output: &std::path::Path, template: &std::path::Path) -> assert_cmd::assert::Assert {
-    Command::cargo_bin("rendir")
-        .unwrap()
+    rendir_cmd()
         .args(["build", "--input"])
         .arg(content)
         .arg("--output")
@@ -988,4 +974,174 @@ fn test_search_index_embedded_only_where_used() {
     let other = embedded_store(&fs::read_to_string(output.join("other.html")).unwrap());
     assert_ne!(home["search_index"], "");
     assert_eq!(other["search_index"], "");
+}
+
+/// Minimal blog content for runtime tests.
+fn write_min_blog(content: &std::path::Path, rendir_toml: &str) {
+    fs::create_dir_all(content.join("posts")).unwrap();
+    fs::write(content.join("rendir.toml"), rendir_toml).unwrap();
+    fs::write(content.join("index.md"), "---\ntitle: Home\n---\nHi\n").unwrap();
+    fs::write(content.join("posts/a.md"), "---\ntitle: A\ndate: 2026-01-01\n---\nA\n").unwrap();
+}
+
+/// Serve `body` for every request on a local port; returns the URL.
+fn serve_once_forever(status: &'static str, body: &'static str) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/vue.global.prod.js", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    url
+}
+
+fn embedded_vue() -> String {
+    fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../rendir-core/src/templates/vendor/vue.global.prod.js"),
+    )
+    .unwrap()
+}
+
+/// Every generated file under `dir`, as text (binary files skipped).
+fn all_text_files(dir: &std::path::Path) -> Vec<(std::path::PathBuf, String)> {
+    walkdir::WalkDir::new(dir)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| fs::read_to_string(e.path()).ok().map(|t| (e.path().to_path_buf(), t)))
+        .collect()
+}
+
+#[test]
+fn test_offline_build_ships_embedded_vue_and_no_cdn() {
+    let temp_dir = TempDir::new().unwrap();
+    let content = temp_dir.path().join("content");
+    let output = temp_dir.path().join("out");
+    write_min_blog(&content, "[site]\ntitle = \"x\"\n");
+
+    rendir_cmd()
+        .args(["build", "--offline", "-t", "blog", "-i"])
+        .arg(&content)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+
+    assert_eq!(fs::read_to_string(output.join("assets/rendir/vue.js")).unwrap(), embedded_vue());
+    assert!(output.join("assets/rendir/search.js").exists());
+
+    let home = fs::read_to_string(output.join("index.html")).unwrap();
+    assert!(home.contains(r#"<script src="assets/rendir/vue.js"></script>"#), "{home}");
+    assert!(home.contains(r#"<script src="assets/rendir/search.js"></script>"#));
+    let post = fs::read_to_string(output.join("posts/a.html")).unwrap();
+    assert!(post.contains(r#"<script src="../assets/rendir/vue.js"></script>"#), "{post}");
+
+    for (path, text) in all_text_files(&output) {
+        if path.ends_with("vue.js") {
+            continue;
+        }
+        assert!(!text.contains("unpkg.com"), "CDN reference in {}", path.display());
+        assert!(!text.contains("{{RENDIR_VUE_SRC}}"), "unresolved placeholder in {}", path.display());
+    }
+}
+
+#[test]
+fn test_fresh_vue_downloaded_from_mirror() {
+    let temp_dir = TempDir::new().unwrap();
+    let content = temp_dir.path().join("content");
+    let output = temp_dir.path().join("out");
+    write_min_blog(&content, "[build]\nvue = \"3\"\n");
+    let url = serve_once_forever("200 OK", "/**\n* vue v3.9.1\n**/var Vue=function(){}();");
+
+    let assert = Command::cargo_bin("rendir")
+        .unwrap()
+        .env("RENDIR_VUE_URL", &url)
+        .args(["build", "-t", "blog", "-i"])
+        .arg(&content)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout).to_string();
+    assert!(stdout.contains("Vue 3.9.1 (downloaded from"), "{stdout}");
+    assert!(fs::read_to_string(output.join("assets/rendir/vue.js")).unwrap().contains("vue v3.9.1"));
+}
+
+#[test]
+fn test_vue_falls_back_to_embedded_when_download_is_unusable() {
+    let temp_dir = TempDir::new().unwrap();
+    let content = temp_dir.path().join("content");
+    write_min_blog(&content, "");
+
+    // Wrong major, an error page, and an unreachable host all fall back.
+    let wrong_major = serve_once_forever("200 OK", "/** vue v4.0.0 **/var Vue=1");
+    let not_found = serve_once_forever("404 Not Found", "nope");
+    for url in [wrong_major, not_found, "http://127.0.0.1:9/vue.js".to_string()] {
+        let output = temp_dir.path().join(format!("out-{}", url.len()));
+        let assert = Command::cargo_bin("rendir")
+            .unwrap()
+            .env("RENDIR_VUE_URL", &url)
+            .args(["build", "-t", "blog", "-i"])
+            .arg(&content)
+            .arg("-o")
+            .arg(&output)
+            .assert()
+            .success();
+        let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
+        assert!(stderr.contains("could not download Vue"), "{url}: {stderr}");
+        assert!(stderr.contains("using the embedded Vue"), "{url}: {stderr}");
+        assert_eq!(fs::read_to_string(output.join("assets/rendir/vue.js")).unwrap(), embedded_vue());
+    }
+}
+
+#[test]
+fn test_offline_fails_when_embedded_vue_does_not_match() {
+    let temp_dir = TempDir::new().unwrap();
+    let content = temp_dir.path().join("content");
+    write_min_blog(&content, "[build]\nvue = \"4\"\n");
+    let assert = rendir_cmd()
+        .args(["build", "-t", "blog", "-i"])
+        .arg(&content)
+        .arg("-o")
+        .arg(temp_dir.path().join("out"))
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
+    assert!(stderr.contains("does not satisfy [build] vue = \"4\""), "{stderr}");
+}
+
+#[test]
+fn test_mdbook_pages_use_local_vue() {
+    let temp_dir = TempDir::new().unwrap();
+    let content = temp_dir.path().join("book");
+    let output = temp_dir.path().join("out");
+    fs::create_dir_all(content.join("src/part")).unwrap();
+    fs::write(content.join("book.toml"), "[book]\ntitle = \"B\"\n").unwrap();
+    fs::write(content.join("src/SUMMARY.md"), "# Summary\n\n- [Intro](intro.md)\n- [Deep](part/deep.md)\n").unwrap();
+    fs::write(content.join("src/intro.md"), "# Intro\n").unwrap();
+    fs::write(content.join("src/part/deep.md"), "# Deep\n").unwrap();
+
+    rendir_cmd()
+        .args(["build", "-t", "mdbook", "-i"])
+        .arg(&content)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+
+    let intro = fs::read_to_string(output.join("intro.html")).unwrap();
+    assert!(intro.contains(r#"<script src="assets/rendir/vue.js"></script>"#));
+    let deep = fs::read_to_string(output.join("part/deep.html")).unwrap();
+    assert!(deep.contains(r#"<script src="../assets/rendir/vue.js"></script>"#));
+    assert!(output.join("assets/rendir/vue.js").exists());
 }

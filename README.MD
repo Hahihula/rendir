@@ -136,6 +136,8 @@ cargo run -p rendir -- dev \
 
 The server serves on `http://localhost:3000` by default. After each rebuild, a version counter increments and all open browser tabs poll this counter — when it changes, the page reloads automatically.
 
+`build` and `dev` download a fresh Vue once per run (see [Vue Runtime](#vue-runtime-no-cdn-at-view-time)); add `--offline` to use the copy embedded in rendir instead.
+
 ### Custom Components
 
 Rendir supports two syntaxes for custom components:
@@ -359,6 +361,39 @@ typed, exactly as written** in `meta`, and the template decides what to show
   search_index: "{...}"  // JSON-serialized search index
 }
 ```
+
+## Vue Runtime (No CDN at View Time)
+
+Built sites are meant to be "launch and forget": a static site left alone for
+years should keep working. So Vue is never loaded from a CDN by the visitor's
+browser — it is shipped with the site:
+
+```
+<output>/assets/rendir/
+├── vue.js                  # Vue global production build
+├── search.js               # rendir's client-side search
+└── language-selector.js
+```
+
+Themes include them with `[[ rendir.vue ]]`, `[[ rendir.search_js ]]` and
+`[[ rendir.language_selector_js ]]` (each becomes a `<script src>` with the
+right relative path for the page).
+
+Which Vue gets shipped is decided **at build time**:
+
+1. rendir downloads the latest build matching `[build] vue` (default `"3"`,
+   i.e. the newest 3.x; `"3.5"` or an exact `"3.5.46"` also work) — a rendir
+   binary baked into a CI or Docker image may be years old, so the site still
+   gets a current Vue.
+2. If that fails (no network, timeout, bad response), the Vue build
+   **embedded in rendir** is used, with a warning naming its version — as
+   long as it satisfies `[build] vue`; otherwise the build fails.
+3. `--offline` (or `RENDIR_OFFLINE=1`) skips the download and always uses the
+   embedded copy, for reproducible builds.
+
+`RENDIR_VUE_URL` overrides the download URL (e.g. an internal mirror). The
+embedded version and its checksum are recorded in
+`rendir-core/src/templates/vendor/README.md`.
 
 ## Full-Text Search
 

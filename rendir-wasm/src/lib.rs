@@ -2,7 +2,7 @@
 use rendir_core::components::{ComponentRegistry, builtins::register_builtin_components};
 use rendir_core::{
     parse_markdown, parse_markdown_with_path, render_html, render_slideshow_vue,
-    render_with_template,
+    render_with_template, runtime,
 };
 use std::path::PathBuf;
 use wasm_bindgen::prelude::*;
@@ -54,6 +54,9 @@ impl Rendir {
             Some(&self.component_registry),
             Some(PathBuf::from("presentation.md")),
         );
-        render_slideshow_vue(&item)
+        // The in-browser playground is online by definition and has no
+        // output folder for runtime files, so Vue comes from the CDN here.
+        let vue_src = runtime::unpkg_url(runtime::VUE_EMBEDDED_VERSION);
+        runtime::set_vue_src(&render_slideshow_vue(&item), &vue_src)
     }
 }

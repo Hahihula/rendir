@@ -11,6 +11,7 @@
 //!
 //! [build]
 //! default_layout = "post"   # layout for pages without `layout:` (default: post)
+//! vue = "3"                 # Vue version fetched at build time: 3, 3.5 or 3.5.46
 //!
 //! [params]            # free-form; passed to templates untouched
 //! links = [{ label = "GitHub", url = "https://github.com/me" }]
@@ -37,6 +38,9 @@ pub struct BuildConfig {
     /// Layout for pages without `layout:` in their frontmatter. Empty means
     /// [`BuildConfig::DEFAULT_LAYOUT`].
     pub default_layout: String,
+    /// Vue version spec (`3`, `3.5`, `3.5.46`). Empty means
+    /// [`crate::runtime::DEFAULT_VUE_SPEC`].
+    pub vue: String,
 }
 
 impl BuildConfig {
@@ -44,6 +48,10 @@ impl BuildConfig {
 
     pub fn default_layout(&self) -> &str {
         if self.default_layout.is_empty() { Self::DEFAULT_LAYOUT } else { &self.default_layout }
+    }
+
+    pub fn vue_spec(&self) -> &str {
+        if self.vue.is_empty() { crate::runtime::DEFAULT_VUE_SPEC } else { &self.vue }
     }
 }
 
@@ -82,12 +90,19 @@ struct RawSite {
 #[serde(default, deny_unknown_fields)]
 struct RawBuild {
     default_layout: String,
+    vue: String,
 }
 
 impl SiteConfig {
     /// Parse `rendir.toml` content.
     pub fn parse(content: &str) -> Result<Self, String> {
         let raw: RawConfig = toml::from_str(content).map_err(|e| e.to_string())?;
+        if !raw.build.vue.is_empty() && !crate::runtime::is_valid_spec(&raw.build.vue) {
+            return Err(format!(
+                "[build] vue = \"{}\" is not a version: use a major (\"3\"), minor (\"3.5\") or exact (\"3.5.46\") version",
+                raw.build.vue
+            ));
+        }
         Ok(Self {
             site: SiteMeta {
                 title: raw.site.title,
@@ -99,6 +114,7 @@ impl SiteConfig {
             },
             build: BuildConfig {
                 default_layout: raw.build.default_layout,
+                vue: raw.build.vue,
             },
             params: toml_to_json(toml::Value::Table(raw.params)),
         })
@@ -218,6 +234,14 @@ os = "Espressif"
         let defaults = SiteConfig::default();
         assert_eq!(defaults.site.home_id(), "index");
         assert_eq!(defaults.build.default_layout(), "post");
+    }
+
+    #[test]
+    fn vue_spec() {
+        assert_eq!(SiteConfig::default().build.vue_spec(), "3");
+        assert_eq!(SiteConfig::parse("[build]\nvue = \"3.5\"\n").unwrap().build.vue_spec(), "3.5");
+        let err = SiteConfig::parse("[build]\nvue = \"latest\"\n").unwrap_err();
+        assert!(err.contains("latest"), "{err}");
     }
 
     #[test]
