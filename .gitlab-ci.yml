@@ -11,12 +11,8 @@ stages:
 variables:
   CARGO_HOME: $CI_PROJECT_DIR/.cargo
   RUST_BACKTRACE: "1"
-  DOCKER_IMAGE: $CI_REGISTRY_IMAGE/rendir
-  DOCKER_TAG: $CI_COMMIT_SHORT_SHA
+  # Docker Hub account the release image is pushed to (hahihula/rendir).
   DOCKERHUB_USERNAME: "hahihula"
-
-include:
-  - local: '.gitlab/templates/docker-build.yml'
 
 .cache_template: &cache_config
   cache:
@@ -41,6 +37,30 @@ test:linux:cli:
     - tags
     - merge_requests
   interruptible: true
+
+# On release tags: the tag must match the crate versions, otherwise crates.io,
+# the Docker image and the CI component would disagree about what was released.
+release:check-version:
+  stage: test
+  image: alpine:3.21
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
+    - TAG_VERSION="${CI_COMMIT_TAG#v}"
+    - |
+      fail=0
+      for f in rendir/Cargo.toml rendir-core/Cargo.toml rendir-wasm/Cargo.toml; do
+        v=$(sed -n 's/^version = "\(.*\)"/\1/p' "$f" | head -1)
+        echo "$f: $v"
+        [ "$v" = "$TAG_VERSION" ] || { echo "  != tag $CI_COMMIT_TAG"; fail=1; }
+      done
+      dep=$(sed -n 's/^rendir-core = .*version = "\([^"]*\)".*/\1/p' rendir/Cargo.toml)
+      echo "rendir -> rendir-core dependency: $dep"
+      [ "$dep" = "$TAG_VERSION" ] || { echo "  != tag $CI_COMMIT_TAG"; fail=1; }
+      comp=$(sed -n '/^    version:/,/default:/s/^      default: "\(.*\)"/\1/p' templates/build.yml)
+      echo "templates/build.yml default image version: $comp"
+      [ "$comp" = "$TAG_VERSION" ] || { echo "  != tag $CI_COMMIT_TAG"; fail=1; }
+      exit $fail
 
 #############################################
 # Build Stage
@@ -264,45 +284,51 @@ github:release:create:
     - tags
 
 #############################################
-# Docker Build & Push (On Tags)
+# Docker Hub image (on release tags — automatic)
 #############################################
+#
+# Single publisher of hahihula/rendir on Docker Hub (the GitHub mirror does
+# not push images). Tag vX.Y.Z -> image tags X.Y.Z, X.Y and latest.
 
-docker:build:
+docker:publish:
   stage: docker
-  image: docker:latest
+  image: docker:27
   services:
-    - docker:dind
+    - docker:27-dind
   variables:
+    DOCKER_TLS_CERTDIR: "/certs"
     DOCKER_IMAGE: $DOCKERHUB_USERNAME/rendir
+  needs:
+    - release:check-version
+    - test:linux:cli
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/
   script:
-    - docker build -t $DOCKER_IMAGE:latest .
-    - docker tag $DOCKER_IMAGE:latest $DOCKER_IMAGE:$CI_COMMIT_TAG
+    - |
+      if [ -z "$DOCKERHUB_TOKEN" ]; then
+        echo "DOCKERHUB_TOKEN is not set (Settings > CI/CD > Variables, protected + masked)" >&2
+        exit 1
+      fi
+    - VERSION="${CI_COMMIT_TAG#v}"
+    - MINOR="${VERSION%.*}"
+    - echo "Building $DOCKER_IMAGE:$VERSION (+ $MINOR, latest)"
+    - >
+      docker build --pull
+      --label org.opencontainers.image.version="$VERSION"
+      --label org.opencontainers.image.source="$CI_PROJECT_URL"
+      --label org.opencontainers.image.revision="$CI_COMMIT_SHA"
+      -t "$DOCKER_IMAGE:$VERSION" -t "$DOCKER_IMAGE:$MINOR" -t "$DOCKER_IMAGE:latest" .
+    # Smoke test: the binary runs and reports the released version.
+    - docker run --rm "$DOCKER_IMAGE:$VERSION" --version | tee /dev/stderr | grep -q " $VERSION$"
     - echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
-    - docker push $DOCKER_IMAGE:$CI_COMMIT_TAG
-    - docker push $DOCKER_IMAGE:latest
-  only:
-    - tags
-  when: manual
-  allow_failure: false
-
-docker:build:alpine:
-  stage: docker
-  extends: .docker:build:alpine
-  variables:
-    DOCKER_IMAGE: $DOCKERHUB_USERNAME/rendir-alpine
-  only:
-    - tags
-  when: manual
-
-# Docker build using the reusable template
-docker:build:using-template:
-  stage: docker
-  extends: .docker:build:alpine
-  variables:
-    DOCKER_IMAGE: $DOCKERHUB_USERNAME/rendir
-  only:
-    - tags
-  when: manual
+    - docker push "$DOCKER_IMAGE:$VERSION"
+    - docker push "$DOCKER_IMAGE:$MINOR"
+    - docker push "$DOCKER_IMAGE:latest"
+  retry:
+    max: 2
+    when:
+      - runner_system_failure
+      - stuck_or_timeout_failure
 
 #############################################
 # GitLab Pages (WASM Demo)

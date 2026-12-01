@@ -1,6 +1,6 @@
 [package]
 name = "rendir-core"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Core library for the Rendir static site generator — Markdown parsing, Vue 3 store construction, custom components, full-text search, i18n, and mdbook ingestion"
 license = "MIT"
