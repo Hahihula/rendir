@@ -243,6 +243,18 @@ anything custom belongs in `[params]`. A broken `rendir.toml` fails the build.
 Without a `rendir.toml`, the title, description, authors and language are read
 from an mdbook `book.toml` if there is one.
 
+`base_url` is the site's public address. It makes the links in `feed.xml`
+absolute (feed readers need that; the build warns when it is missing) and the
+`hreflang` alternates of multi-language sites. Everything else rendir writes
+uses relative links, so a site works at any sub-path (e.g. GitLab project
+pages).
+
+### RSS Feed
+
+Every item with a `date` goes into `<output>/feed.xml` (newest 20), with the
+site title, description and `language`, an `atom:link rel="self"` and the
+full post HTML in `content:encoded`.
+
 ### Themes and Layouts
 
 `--template blog` uses the built-in blog theme; `--template path/to/theme`

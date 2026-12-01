@@ -95,6 +95,20 @@ impl Summary {
         collect(&self.chapters, &mut result);
         result
     }
+
+    /// Make chapter paths relative to a sub-folder: `src/intro.md` with
+    /// prefix `src` becomes `intro.md`. Paths outside the prefix are kept.
+    pub fn strip_path_prefix(&mut self, prefix: &Path) {
+        fn strip(chapters: &mut [Chapter], prefix: &Path) {
+            for ch in chapters {
+                if let Ok(rest) = ch.path.strip_prefix(prefix) {
+                    ch.path = rest.to_path_buf();
+                }
+                strip(&mut ch.children, prefix);
+            }
+        }
+        strip(&mut self.chapters, prefix);
+    }
 }
 
 fn parse_chapters_recursive(lines: &[&str], output: &mut Vec<Chapter>, target_level: usize) {
@@ -216,6 +230,16 @@ authors = ["A", "B"]
         assert_eq!(summary.chapters.len(), 3);
         assert_eq!(summary.chapters[0].title, "Chapter 1");
         assert_eq!(summary.chapters[1].children.len(), 2);
+    }
+
+    #[test]
+    fn strip_path_prefix_rebases_nested_chapters() {
+        let mut summary = Summary::parse(
+            "- [Intro](./text/intro.md)\n  - [Deep](text/part/deep.md)\n- [Other](other.md)\n",
+        );
+        summary.strip_path_prefix(Path::new("text"));
+        let paths: Vec<_> = summary.all_chapters().iter().map(|c| c.path.clone()).collect();
+        assert_eq!(paths, [PathBuf::from("intro.md"), PathBuf::from("part/deep.md"), PathBuf::from("other.md")]);
     }
 
     #[test]

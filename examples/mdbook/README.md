@@ -61,6 +61,11 @@ The `SUMMARY.md` file defines the book's structure:
 
 Rendir parses `SUMMARY.md` to build a navigation tree. Chapters can be nested (indicated by indentation) to create sections.
 
+`SUMMARY.md` is looked up in the source folder (`book.src`, mdbook's layout) and
+then next to `book.toml` (this example's layout). In the latter case its links
+(`./src/intro.md`) are taken relative to `book.toml` and rebased onto the source
+folder.
+
 ## CLI Usage
 
 ```bash

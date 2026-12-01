@@ -97,14 +97,13 @@ pub fn render_with_template(
         html = html.replace("{{ search_index | safe }}", search_index);
     }
 
-    if !tags.is_empty() {
-        let tags_html = tags
-            .iter()
-            .map(|t| format!("<span class=\"tag\">{}</span>", t))
-            .collect::<Vec<_>>()
-            .join(" ");
-        html = html.replace("{{ tags }}", &tags_html);
-    }
+    // Always replaced, so a page without tags doesn't show a literal `{{ tags }}`.
+    let tags_html = tags
+        .iter()
+        .map(|t| format!("<span class=\"tag\">{}</span>", html_escape(t)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    html = html.replace("{{ tags }}", &tags_html);
 
     html
 }
@@ -260,8 +259,10 @@ pub fn render_slideshow_vue(item: &ContentItem) -> String {
     let store = content_to_slideshow_store(item);
     let store_json = serialize_slideshow_store(&store);
 
-    let template = SLIDESHOW_TEMPLATE;
-    let html = template.replace("{{STORE_DATA}}", &store_json);
+    // `<title>` is outside the Vue app, so fill it here.
+    let html = SLIDESHOW_TEMPLATE
+        .replace("{{ title }}", &html_escape(&store.title))
+        .replace("{{STORE_DATA}}", &store_json);
     html.replace(
         "{{LANGUAGE_SELECTOR_SCRIPT}}",
         &format!("<script>\n{}</script>", SHARED_LANGUAGE_SELECTOR_JS),
@@ -273,8 +274,9 @@ pub fn render_presenter_vue(item: &ContentItem) -> String {
     let store = content_to_slideshow_store(item);
     let store_json = serialize_slideshow_store(&store);
 
-    let template = PRESENTER_TEMPLATE;
-    template.replace("{{STORE_DATA}}", &store_json)
+    PRESENTER_TEMPLATE
+        .replace("{{ title }}", &html_escape(&store.title))
+        .replace("{{STORE_DATA}}", &store_json)
 }
 
 /// Render mdbook chapter using Vue SPA template with embedded store data
@@ -292,7 +294,16 @@ pub fn render_mdbook_vue(
         languages: Vec::new(),
     };
     let store_json = store_json(&store, r#"{"title":"Error"}"#);
-    let html = MDBOOK_TEMPLATE.replace("{{STORE_DATA}}", &store_json);
+    // `<title>` is outside the Vue app (only the exact tag is replaced; Vue's
+    // own `{{ title }}` inside the app is left alone).
+    let page_title = if current_chapter.title.is_empty() || current_chapter.title == book_title {
+        book_title.to_string()
+    } else {
+        format!("{} · {book_title}", current_chapter.title)
+    };
+    let html = MDBOOK_TEMPLATE
+        .replacen("<title>{{ title }}</title>", &format!("<title>{}</title>", html_escape(&page_title)), 1)
+        .replace("{{STORE_DATA}}", &store_json);
     html.replace(
         "{{SEARCH_COMPONENT_SCRIPT}}",
         &format!("<script>\n{}</script>", SHARED_SEARCH_JS),
